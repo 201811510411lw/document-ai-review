@@ -7,7 +7,7 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.api.auth import require_oa_token, require_web_console_user
+from app.api.auth import require_manual_review_user, require_oa_token, require_web_console_user
 from app.core.config import settings
 from app.integrations.mysql_client import MySqlFetchClient, mysql_settings_from_env
 from app.integrations.starrocks.tobacco_license_sources import (
@@ -27,6 +27,10 @@ from app.models import (
 )
 from app.models.rpa import normalize_screenshot_value
 from app.repositories import build_review_result_repository_from_env
+from app.repositories.review_result_repository import (
+    ManualReviewAlreadyCompleted,
+    ManualReviewMutation,
+)
 from app.services.review_service import ReviewService
 from app.services.oa_auto_review_callback import (
     HttpOaAutoReviewCallbackClient,
@@ -185,16 +189,37 @@ def get_document_review_service(
 
 
 def get_oa_auto_review_callback_client() -> OaAutoReviewCallbackClient:
-    try:
-        return HttpOaAutoReviewCallbackClient(settings.oa_auto_review_callback_url)
-    except ValueError as error:
+    configuration_error = _oa_callback_configuration_error()
+    if configuration_error is not None:
         raise HTTPException(
             status_code=503,
             detail={
-                "code": "OA_CALLBACK_NOT_CONFIGURED",
-                "message": "OA 审核结果回调地址未配置",
+                "code": configuration_error[0],
+                "message": configuration_error[1],
             },
-        ) from error
+        )
+    return HttpOaAutoReviewCallbackClient(
+        settings.oa_auto_review_callback_url,
+        callback_token=settings.oa_auto_review_callback_token,
+    )
+
+
+def get_oa_manual_review_callback_client() -> OaAutoReviewCallbackClient | None:
+    """Allow the local decision to persist when callback delivery is not configured."""
+    if _oa_callback_configuration_error() is not None:
+        return None
+    return HttpOaAutoReviewCallbackClient(
+        settings.oa_auto_review_callback_url,
+        callback_token=settings.oa_auto_review_callback_token,
+    )
+
+
+def _oa_callback_configuration_error() -> tuple[str, str] | None:
+    if not settings.oa_auto_review_callback_url.strip():
+        return ("OA_CALLBACK_NOT_CONFIGURED", "OA 审核结果回调地址未配置")
+    if not settings.oa_auto_review_callback_token.strip():
+        return ("OA_CALLBACK_TOKEN_NOT_CONFIGURED", "OA 审核结果回调 token 未配置")
+    return None
 
 
 @router.get("/pending-stores")
@@ -773,10 +798,10 @@ def create_consistency_reviews_batch(
 def manual_review_consistency_result(
     task_id: str,
     request: TobaccoManualReviewRequest,
-    _current_user: dict[str, Any] = Depends(require_web_console_user),
+    _current_user: dict[str, Any] = Depends(require_manual_review_user),
     repository=Depends(get_review_repository),
-    callback_client: OaAutoReviewCallbackClient = Depends(
-        get_oa_auto_review_callback_client
+    callback_client: OaAutoReviewCallbackClient | None = Depends(
+        get_oa_manual_review_callback_client
     ),
 ) -> dict[str, Any]:
     decision = {
@@ -787,48 +812,82 @@ def manual_review_consistency_result(
     reviewer_id = str(
         _current_user.get("external_id") or _current_user.get("username") or "web-reviewer"
     )
-    detail = repository.manual_review_qc_review(
-        task_id=task_id,
-        decision=decision,
-        comment=request.comment.strip(),
-        reviewer_id=reviewer_id,
-        reviewer_username=str(_current_user.get("username") or ""),
-        reviewed_at=datetime.now().astimezone(),
+    reviewer_name = str(
+        _current_user.get("display_name") or _current_user.get("username") or ""
     )
-    if detail is None:
-        raise HTTPException(status_code=404, detail={"code": "REVIEW_NOT_FOUND", "message": "比对报告不存在"})
+    try:
+        mutation = repository.manual_review_qc_review(
+            task_id=task_id,
+            decision=decision,
+            comment=request.comment.strip(),
+            reviewer_id=reviewer_id,
+            reviewer_username=reviewer_name,
+            reviewed_at=datetime.now().astimezone(),
+        )
+    except ManualReviewAlreadyCompleted as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "MANUAL_REVIEW_ALREADY_COMPLETED",
+                "message": "该任务已经完成人工处置，不能修改原结论",
+                "current_decision": error.current_decision,
+            },
+        ) from error
+    if mutation is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "REVIEW_NOT_FOUND", "message": "比对报告不存在"},
+        )
+    idempotent = isinstance(mutation, ManualReviewMutation) and mutation.idempotent
+    detail = mutation if not isinstance(mutation, ManualReviewMutation) else None
     payload = repository.get_by_task_id(task_id)
     callback_state = None
-    if payload is not None:
+    if idempotent and payload is not None:
+        stored_skill_result = payload.skill_result if isinstance(payload.skill_result, dict) else {}
+        callback_state = dict(stored_skill_result.get("oa_callback") or {}) or None
+        if callback_state is None:
+            history = list(stored_skill_result.get("oa_callback_history") or [])
+            if history and isinstance(history[-1], dict):
+                callback_state = dict(history[-1])
+    if payload is not None and not idempotent:
         callback_payload = _manual_oa_callback_payload(payload)
         if callback_payload is not None:
-            callback_state, callback_error = _deliver_and_record_oa_callback(
-                repository=repository,
-                result=payload,
-                callback_client=callback_client,
-                callback_payload=callback_payload,
-                trigger="manual_review",
-            )
-            if callback_error is not None:
-                logger.error(
-                    "OA 人工审核结果回调失败: task_id=%s error=%s",
-                    task_id,
-                    callback_error,
+            if callback_client is None:
+                callback_state = _record_oa_callback_configuration_failure(
+                    repository=repository,
+                    result=payload,
+                    callback_payload=callback_payload,
+                    trigger="manual_review",
                 )
+            else:
+                callback_state, callback_error = _deliver_and_record_oa_callback(
+                    repository=repository,
+                    result=payload,
+                    callback_client=callback_client,
+                    callback_payload=callback_payload,
+                    trigger="manual_review",
+                )
+                if callback_error is not None:
+                    logger.error(
+                        "OA 人工审核结果回调失败: task_id=%s error=%s",
+                        task_id,
+                        callback_error,
+                    )
     return {
-        "report": detail,
+        "report": detail or repository.get_qc_review_detail(task_id),
         "payload": payload.model_dump(mode="json") if payload is not None else None,
         "oa_callback": callback_state,
+        "idempotent": idempotent,
     }
 
 
 @router.post("/reviews/{task_id}/oa-callback")
 def retry_oa_review_callback(
     task_id: str,
-    _current_user: dict[str, Any] = Depends(require_web_console_user),
+    _current_user: dict[str, Any] = Depends(require_manual_review_user),
     repository=Depends(get_review_repository),
-    callback_client: OaAutoReviewCallbackClient = Depends(
-        get_oa_auto_review_callback_client
+    callback_client: OaAutoReviewCallbackClient | None = Depends(
+        get_oa_manual_review_callback_client
     ),
 ) -> dict[str, Any]:
     payload = repository.get_by_task_id(task_id)
@@ -837,11 +896,64 @@ def retry_oa_review_callback(
             status_code=404,
             detail={"code": "REVIEW_NOT_FOUND", "message": "比对结果不存在"},
         )
-    callback_payload = _manual_oa_callback_payload(payload)
-    if callback_payload is None:
+    skill_result = payload.skill_result if isinstance(payload.skill_result, dict) else {}
+    if not isinstance(skill_result.get("oa_claim"), dict):
         raise HTTPException(
             status_code=422,
             detail={"code": "OA_IDENTITY_MISSING", "message": "该任务不是可回调的 OA 审核任务"},
+        )
+    callback_payload, _ = _stored_oa_callback_payload(payload)
+    if callback_payload is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "OA_CALLBACK_PAYLOAD_MISSING",
+                "message": "没有可安全重试的已持久化 OA 回调载荷",
+            },
+        )
+    callback_state = dict(skill_result.get("oa_callback") or {})
+    if not callback_state:
+        history = list(skill_result.get("oa_callback_history") or [])
+        if history and isinstance(history[-1], dict):
+            callback_state = dict(history[-1])
+    if callback_state.get("business_accepted") is True:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "OA_CALLBACK_ALREADY_ACCEPTED",
+                "message": "OA 已接受该回调，不能重复重试",
+            },
+        )
+    if not _callback_retryable(callback_state):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "OA_CALLBACK_NOT_RETRYABLE",
+                "message": "当前 OA 回调状态不允许手动重试",
+            },
+        )
+    if callback_client is None:
+        callback_state = _record_oa_callback_configuration_failure(
+            repository=repository,
+            result=payload,
+            callback_payload=callback_payload,
+            trigger="manual_retry",
+            retry_operator={
+                "user_id": str(
+                    _current_user.get("external_id") or _current_user.get("username") or ""
+                ),
+                "name": str(
+                    _current_user.get("display_name") or _current_user.get("username") or ""
+                ),
+            },
+        )
+        configuration_error = _oa_callback_configuration_error()
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": configuration_error[0] if configuration_error else "OA_CALLBACK_NOT_CONFIGURED",
+                "message": configuration_error[1] if configuration_error else "OA 回调配置不可用",
+            },
         )
     callback_state, callback_error = _deliver_and_record_oa_callback(
         repository=repository,
@@ -849,6 +961,14 @@ def retry_oa_review_callback(
         callback_client=callback_client,
         callback_payload=callback_payload,
         trigger="manual_retry",
+        retry_operator={
+            "user_id": str(
+                _current_user.get("external_id") or _current_user.get("username") or ""
+            ),
+            "name": str(
+                _current_user.get("display_name") or _current_user.get("username") or ""
+            ),
+        },
     )
     if callback_error is not None:
         logger.error(
@@ -886,11 +1006,61 @@ def _manual_oa_callback_payload(payload: ReviewResult) -> OaAutoReviewCallbackPa
     )
 
 
+def _stored_oa_callback_payload(
+    payload: ReviewResult,
+) -> tuple[OaAutoReviewCallbackPayload | None, bool]:
+    skill_result = payload.skill_result if isinstance(payload.skill_result, dict) else {}
+    history = list(skill_result.get("oa_callback_history") or [])
+    if not history:
+        return None, False
+    latest = history[-1]
+    raw = latest.get("request_payload") if isinstance(latest, dict) else None
+    if not isinstance(raw, dict):
+        return None, False
+    try:
+        return OaAutoReviewCallbackPayload.model_validate(raw), False
+    except Exception:
+        return None, False
+
+
+def _callback_retryable(state: dict[str, Any]) -> bool:
+    return state.get("status") == "FAILED" or (
+        state.get("status") == "SENT" and state.get("business_accepted") is not True
+    )
+
+
+def _record_oa_callback_configuration_failure(
+    *,
+    repository,
+    result: ReviewResult,
+    callback_payload: OaAutoReviewCallbackPayload,
+    trigger: str,
+    retry_operator: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    configuration_error = _oa_callback_configuration_error()
+    state = _oa_callback_state(
+        "FAILED",
+        error=(configuration_error[0] if configuration_error else "OA_CALLBACK_NOT_CONFIGURED"),
+        trigger=trigger,
+        request_payload=callback_payload,
+        retry_operator=retry_operator,
+    )
+    _save_oa_callback_state(repository, result, state)
+    return state
+
+
 def _save_oa_callback_state(
     repository,
     payload: ReviewResult,
     callback_state: dict[str, Any],
 ) -> None:
+    record_state = getattr(repository, "record_oa_callback_state", None)
+    if callable(record_state):
+        try:
+            record_state(payload.task_id, callback_state)
+        except Exception:
+            logger.exception("OA 回调状态保存失败: task_id=%s", payload.task_id)
+        return
     save = getattr(repository, "save", None)
     if not callable(save):
         return
@@ -921,6 +1091,7 @@ def _deliver_and_record_oa_callback(
     callback_client: OaAutoReviewCallbackClient,
     callback_payload: OaAutoReviewCallbackPayload,
     trigger: str,
+    retry_operator: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], Exception | None]:
     delivery = None
     callback_error = None
@@ -935,6 +1106,7 @@ def _deliver_and_record_oa_callback(
         trigger=trigger,
         request_payload=callback_payload,
         delivery=delivery,
+        retry_operator=retry_operator,
     )
     _save_oa_callback_state(repository, result, state)
     return state, callback_error
@@ -947,6 +1119,7 @@ def _oa_callback_state(
     trigger: str | None = None,
     request_payload: OaAutoReviewCallbackPayload | None = None,
     delivery: OaAutoReviewCallbackDelivery | None = None,
+    retry_operator: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     state = {
         "status": status,
@@ -959,6 +1132,9 @@ def _oa_callback_state(
         state["request_payload"] = request_payload.model_dump(mode="json")
     if delivery is not None:
         state.update(delivery.model_dump(mode="json"))
+    if retry_operator:
+        state["retry_operator_user_id"] = retry_operator.get("user_id")
+        state["retry_operator_name"] = retry_operator.get("name")
     return state
 
 
@@ -1104,6 +1280,7 @@ def _oa_response(result: ReviewResult) -> dict[str, Any]:
             for rule in result.rule_results
         ],
         "needs_manual_review": decision in {"manual_review", "exception"},
+        "manual_review": result.manual_review.model_dump(mode="json"),
         # Keep the RPA evidence available to OA adapters.  The raw provider
         # response remains internal; this view only exposes stable fields.
         "rpa_verification": _oa_rpa_view(rpa_info),

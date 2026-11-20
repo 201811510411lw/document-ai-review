@@ -31,6 +31,30 @@ export function callbackRecords(report) {
   return report?.oa_callback ? [{ ...report.oa_callback, legacy: true }] : []
 }
 
+export function manualDecision(report) {
+  const decision = report?.manual_review?.decision
+  if (decision) return decision
+  return report?.manual_review_decision || null
+}
+
+export function hasCompletedManualDecision(report) {
+  const status = String(report?.manual_review?.status || report?.manual_review_status || '').toUpperCase()
+  return Boolean(manualDecision(report)) && (!status || status === 'COMPLETED')
+}
+
+export function hasManualDecision(report) {
+  return hasCompletedManualDecision(report)
+}
+
+export function canRetryCallback(report) {
+  if (!report?.oa?.requestid || report?.processing_status === 'processing') return false
+  const latest = callbackRecords(report)[0]
+  if (!latest) return false
+  if (latest.status === 'FAILED' || latest.business_accepted === false) return true
+  return latest.status === 'SENT'
+    && latest.business_accepted !== true
+}
+
 export function callbackStatusMeta(record) {
   if (record?.status === 'FAILED' || record?.business_accepted === false) {
     return { label: '发送失败', type: 'danger' }
@@ -72,11 +96,17 @@ export function formatAuditJson(value) {
 }
 
 export function callbackSuccessMessage(baseMessage, callback) {
+  if (!callback) {
+    return `${baseMessage}，本地已保存，OA 回传状态未知`
+  }
+  if (callback.status === 'PENDING') {
+    return `${baseMessage}，本地已保存，OA 回传处理中`
+  }
   if (callback?.status === 'FAILED' || callback?.business_accepted === false) {
-    return `${baseMessage}，但 OA 回调失败`
+    return `${baseMessage}，本地已保存，但 OA 回传失败`
   }
   if (callback?.business_accepted === true) {
-    return `${baseMessage}，OA 已接受`
+    return `${baseMessage}，本地已保存，OA 已接受`
   }
-  return `${baseMessage}，HTTP 已投递，等待 OA 确认`
+  return `${baseMessage}，本地已保存，HTTP 已投递，OA 尚未确认`
 }

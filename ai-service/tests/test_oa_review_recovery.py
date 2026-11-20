@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from app.integrations.starrocks.tobacco_license_sources import TobaccoLicenseSourceFile
 from app.models import ManualReview, ManualReviewStatus, ReviewResult, ReviewStatus, RiskLevel
 from app.services.oa_review_recovery import OaReviewRecoveryScheduler
+from app.services.oa_auto_review_callback import OaAutoReviewCallbackPayload
 from app.services.tobacco_license_files import TobaccoLicenseStoredDocument, TobaccoLicenseStoredFile
 
 
@@ -70,7 +71,13 @@ def test_recovery_still_backfills_terminal_result(monkeypatch):
         "app.services.oa_review_recovery.fetch_tobacco_license_source_files_by_request",
         lambda *args, **kwargs: source_queries.append((args, kwargs)) or [source],
     )
-    repository = RecordingRepository(_result(ReviewStatus.FAILED))
+    result = _result(ReviewStatus.FAILED)
+    skill_result = dict(result.skill_result or {})
+    skill_result["oa_callback"] = {"status": "SENT", "business_accepted": True}
+    history = list(skill_result.get("oa_callback_history") or [])
+    history[-1] = {**history[-1], "business_accepted": True}
+    skill_result["oa_callback_history"] = history
+    repository = RecordingRepository(result.model_copy(update={"skill_result": skill_result}))
     file_store = RecordingFileStore([stored])
     scheduler = OaReviewRecoveryScheduler(
         repository=repository,
@@ -104,6 +111,7 @@ def test_recovery_callback_preserves_submission_version():
             },
         }
     )
+    result = _with_persisted_callback(result)
     repository = RecordingRepository(result)
     callback_client = CapturingCallbackClient()
     scheduler = OaReviewRecoveryScheduler(
@@ -158,7 +166,7 @@ def _result(status: ReviewStatus) -> ReviewResult:
     }
     if status != ReviewStatus.RUNNING:
         skill_result["oa_callback"] = {"status": "SENT"}
-    return ReviewResult(
+    result = ReviewResult(
         task_id="tc-oa-614-584412",
         use_case_name="tobacco_license_consistency_review",
         use_case_version="v1",
@@ -176,3 +184,39 @@ def _result(status: ReviewStatus) -> ReviewResult:
         updated_at=now,
         skill_result=skill_result,
     )
+    if status != ReviewStatus.RUNNING:
+        payload = OaAutoReviewCallbackPayload(
+            workflow_id=614,
+            requestid=584412,
+            store_code="00001",
+            result={"code": 0, "message": "success", "data": {"task_id": result.task_id}},
+        )
+        result = result.model_copy(update={
+            "skill_result": {
+                **skill_result,
+                "oa_callback_history": [{
+                    "status": "SENT",
+                    "business_accepted": None,
+                    "request_payload": payload.model_dump(mode="json"),
+                }],
+            },
+        })
+    return result
+
+
+def _with_persisted_callback(result: ReviewResult) -> ReviewResult:
+    skill_result = dict(result.skill_result or {})
+    claim = dict(skill_result.get("oa_claim") or {})
+    payload = OaAutoReviewCallbackPayload(
+        workflow_id=int(claim.get("workflow_id") or 614),
+        requestid=int(claim.get("requestid") or 584412),
+        submission_version=int(claim.get("submission_version") or 1),
+        store_code=str(claim.get("store_code") or "00001"),
+        result={"code": 0, "message": "success", "data": {"task_id": result.task_id}},
+    )
+    skill_result["oa_callback_history"] = [{
+        "status": "SENT",
+        "business_accepted": None,
+        "request_payload": payload.model_dump(mode="json"),
+    }]
+    return result.model_copy(update={"skill_result": skill_result})

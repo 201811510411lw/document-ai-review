@@ -36,7 +36,10 @@ from app.services.tobacco_license_files import (
     TobaccoLicenseStoredDocument,
     TobaccoLicenseStoredFile,
 )
-from app.services.oa_auto_review_callback import OaAutoReviewCallbackDelivery
+from app.services.oa_auto_review_callback import (
+    OaAutoReviewCallbackDelivery,
+    OaAutoReviewCallbackPayload,
+)
 from app.services.oa_tobacco_auto_review import (
     OaAutoReviewCommand,
     OaAutoReviewError,
@@ -189,6 +192,22 @@ def test_timeout_callback_can_be_retried_without_changing_review_decision():
             },
         },
     })
+    persisted_payload = OaAutoReviewCallbackPayload(
+        workflow_id=614,
+        requestid=584412,
+        store_code="0001",
+        result=_oa_callback_response(result),
+    )
+    result = result.model_copy(update={
+        "skill_result": {
+            **result.skill_result,
+            "oa_callback_history": [{
+                "status": "FAILED",
+                "business_accepted": False,
+                "request_payload": persisted_payload.model_dump(mode="json"),
+            }],
+        },
+    })
     repository = NewResultRepository()
     repository.saved.append(result)
     callback_client = CapturingCallbackClient()
@@ -218,6 +237,71 @@ def test_timeout_callback_can_be_retried_without_changing_review_decision():
     assert audit["business_accepted"] is True
 
 
+def test_manual_callback_retry_reuses_persisted_payload_instead_of_rebuilding():
+    result = _result().model_copy(update={
+        "status": ReviewStatus.MANUAL_REVIEWED,
+        "needs_manual_review": False,
+        "manual_review": ManualReview(
+            status=ManualReviewStatus.COMPLETED,
+            action="approved",
+            comment="原始说明",
+            reviewer="original-user",
+            operator_user_id="original-user",
+            operator_name="原始操作人",
+        ),
+        "skill_result": {
+            "oa_claim": {
+                "workflow_id": 614,
+                "requestid": 584412,
+                "store_code": "0001",
+            },
+            "oa_callback_history": [{
+                "status": "FAILED",
+                "trigger": "manual_review",
+                "request_payload": {
+                    "workflow_id": 614,
+                    "requestid": 584412,
+                    "submission_version": 1,
+                    "store_code": "0001",
+                    "result": {
+                        "code": 0,
+                        "message": "success",
+                        "data": {
+                            "decision": "pass",
+                            "summary": "不可变的原始摘要",
+                            "manual_review": {
+                                "operator_user_id": "original-user",
+                                "operator_name": "原始操作人",
+                                "comment": "原始说明",
+                            },
+                        },
+                    },
+                },
+                "business_accepted": False,
+            }],
+        },
+    })
+    repository = NewResultRepository()
+    repository.saved.append(result)
+    callback_client = CapturingCallbackClient()
+
+    retry_oa_review_callback(
+        result.task_id,
+        _current_user={
+            "username": "retry-user",
+            "display_name": "重试人",
+            "external_id": "retry-user",
+            "provider": "wecom",
+        },
+        repository=repository,
+        callback_client=callback_client,
+    )
+
+    assert callback_client.payloads[0].result["data"]["summary"] == "不可变的原始摘要"
+    assert callback_client.payloads[0].result["data"]["manual_review"]["operator_user_id"] == "original-user"
+    assert repository.saved[-1].skill_result["oa_callback_history"][-1]["retry_operator_user_id"] == "retry-user"
+
+
 def test_automatic_manual_review_callback_uses_exception_and_keeps_reasons():
     rule = _rule(
         "TOBACCO_LICENSE_EVIDENCE_FOR_CONSISTENCY",
@@ -232,6 +316,7 @@ def test_automatic_manual_review_callback_uses_exception_and_keeps_reasons():
             },
         },
     })
+    result = _with_persisted_callback(result, status="FAILED", business_accepted=False)
     repository = NewResultRepository()
     repository.saved.append(result)
     callback_client = CapturingCallbackClient()
@@ -282,6 +367,7 @@ def test_pass_callback_includes_standard_ocr_review_reason():
             }
         }
     )
+    result = _with_persisted_callback(result, status="SENT", business_accepted=None)
     repository = NewResultRepository()
     repository.saved.append(result)
     callback_client = CapturingCallbackClient()
@@ -514,6 +600,7 @@ def test_small_confirmed_mismatch_callback_uses_manual_review_exception():
             },
         }
     )
+    result = _with_persisted_callback(result, status="SENT", business_accepted=None)
     repository = NewResultRepository()
     repository.saved.append(result)
     callback_client = CapturingCallbackClient()
@@ -576,6 +663,7 @@ def test_manual_callback_retry_persists_delivery_failure():
             }
         },
     })
+    result = _with_persisted_callback(result, status="FAILED", business_accepted=False)
     repository = NewResultRepository()
     repository.saved.append(result)
 
@@ -1787,6 +1875,55 @@ def test_manual_review_is_persisted_through_repository():
     assert callback_client.payloads == []
 
 
+def test_manual_review_callback_carries_operator_identity():
+    repository = ManualReviewRepository()
+    callback_client = CapturingCallbackClient()
+    result = _result().model_copy(update={
+        "skill_result": {
+            "oa_claim": {
+                "workflow_id": 614,
+                "requestid": 584412,
+                "store_code": "0001",
+            }
+        }
+    })
+    repository.get_by_task_id = lambda task_id: result.model_copy(update={
+        "status": ReviewStatus.MANUAL_REVIEWED,
+        "needs_manual_review": False,
+        "manual_review": ManualReview(
+            status=ManualReviewStatus.COMPLETED,
+            action="approved",
+            comment="证据已人工确认",
+            reviewer="zhangsan",
+            operator_user_id="zhangsan",
+            operator_name="张三",
+            reviewed_at=datetime(2026, 8, 4, 12, 0, tzinfo=timezone.utc),
+        ),
+    })
+
+    response = manual_review_consistency_result(
+        result.task_id,
+        TobaccoManualReviewRequest(decision="APPROVE", comment="证据已人工确认"),
+        _current_user={
+            "username": "zhangsan",
+            "display_name": "张三",
+            "external_id": "zhangsan",
+            "provider": "wecom",
+        },
+        repository=repository,
+        callback_client=callback_client,
+    )
+
+    manual_review = response["payload"]["manual_review"]
+    assert manual_review["operator_user_id"] == "zhangsan"
+    assert manual_review["operator_name"] == "张三"
+    callback_manual_review = callback_client.payloads[0].result["data"]["manual_review"]
+    assert callback_manual_review["action"] == "approved"
+    assert callback_manual_review["operator_user_id"] == "zhangsan"
+    assert callback_manual_review["operator_name"] == "张三"
+    assert callback_manual_review["reviewed_at"] is not None
+
+
 def test_manual_review_of_oa_timeout_callbacks_final_decision():
     repository = ManualReviewRepository()
     callback_client = CapturingCallbackClient()
@@ -1927,6 +2064,29 @@ def _result(*rules):
         updated_at=now,
         skill_result={},
     )
+
+
+def _with_persisted_callback(
+    result: ReviewResult,
+    *,
+    status: str,
+    business_accepted: bool | None,
+) -> ReviewResult:
+    claim = dict(result.skill_result or {})
+    oa_claim = dict(claim.get("oa_claim") or {})
+    payload = OaAutoReviewCallbackPayload(
+        workflow_id=int(oa_claim.get("workflow_id") or 614),
+        requestid=int(oa_claim.get("requestid") or 584412),
+        submission_version=int(oa_claim.get("submission_version") or 1),
+        store_code=str(oa_claim.get("store_code") or "0001"),
+        result=_oa_callback_response(result),
+    )
+    claim["oa_callback_history"] = [{
+        "status": status,
+        "business_accepted": business_accepted,
+        "request_payload": payload.model_dump(mode="json"),
+    }]
+    return result.model_copy(update={"skill_result": claim})
 
 
 def _child_result(document_type, fields):

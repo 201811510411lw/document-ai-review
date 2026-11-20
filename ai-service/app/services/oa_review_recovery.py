@@ -2,7 +2,11 @@ import logging
 import threading
 import time
 
-from app.api.tobacco_license_consistency import _oa_callback_response, _oa_callback_state
+from app.api.tobacco_license_consistency import (
+    _oa_callback_response,
+    _oa_callback_state,
+    _stored_oa_callback_payload,
+)
 from app.integrations.mysql_client import MySqlFetchClient
 from app.integrations.starrocks.tobacco_license_sources import (
     OA_MYSQL_TOBACCO_SOURCE_TABLES,
@@ -53,7 +57,13 @@ class OaReviewRecoveryScheduler:
             ):
                 continue
             callback = dict((result.skill_result or {}).get("oa_callback") or {})
-            if callback.get("status") not in {None, "PENDING", "FAILED"}:
+            history = list((result.skill_result or {}).get("oa_callback_history") or [])
+            latest_callback = history[-1] if history and isinstance(history[-1], dict) else {}
+            if callback.get("business_accepted") is True or latest_callback.get("business_accepted") is True:
+                continue
+            callback_status = callback.get("status")
+            callback_retryable = callback_status == "SENT" and callback.get("business_accepted") is not True
+            if callback_status not in {None, "PENDING", "FAILED"} and not callback_retryable:
                 continue
             claim = dict((result.skill_result or {}).get("oa_claim") or {})
             if not claim.get("requestid") or not claim.get("workflow_id") or not claim.get("store_code"):
@@ -62,13 +72,13 @@ class OaReviewRecoveryScheduler:
                     result.task_id,
                 )
                 continue
-            payload = OaAutoReviewCallbackPayload(
-                workflow_id=int(claim["workflow_id"]),
-                requestid=int(claim["requestid"]),
-                submission_version=int(claim.get("submission_version") or 1),
-                store_code=str(claim["store_code"]),
-                result=_oa_callback_response(result),
-            )
+            payload, _legacy_payload = _stored_oa_callback_payload(result)
+            if payload is None:
+                logger.warning(
+                    "[OA恢复][回调跳过] task_id=%s 缺少不可变 callback payload",
+                    result.task_id,
+                )
+                continue
             service.update_callback_state(result.task_id, status="PENDING")
             try:
                 delivery = self._callback_client.send(payload)

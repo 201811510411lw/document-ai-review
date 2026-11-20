@@ -195,6 +195,7 @@ CONFIG_KEY_PATHS = {
     ),
     "OA_AUTO_REVIEW_TOKEN": ("oa_auto_review", "token"),
     "OA_AUTO_REVIEW_CALLBACK_URL": ("oa_auto_review", "callback_url"),
+    "OA_AUTO_REVIEW_CALLBACK_TOKEN": ("oa_auto_review", "callback_token"),
     "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL": (
         "oa_auto_review",
         "tobacco_license_qwen_ocr_model",
@@ -240,6 +241,9 @@ SECRET_ENV_KEYS = {
     "OA_SOURCE_MYSQL_PASSWORD",
     "WEB_CONSOLE_AUTH_PASSWORD",
     "OA_AUTO_REVIEW_TOKEN",
+    "OA_AUTO_REVIEW_CALLBACK_TOKEN",
+    "WECOM_REVIEWER_USER_IDS",
+    "WECOM_ADMIN_USER_IDS",
     "WEB_CONSOLE_AUTH_SECRET",
     "WECOM_SECRET",
     "WECOM_WORKER_TOKEN",
@@ -340,6 +344,9 @@ class Settings(BaseModel):
     oa_auto_review_token: str = os.environ.get("OA_AUTO_REVIEW_TOKEN", "")
     oa_auto_review_callback_url: str = os.environ.get(
         "OA_AUTO_REVIEW_CALLBACK_URL", ""
+    )
+    oa_auto_review_callback_token: str = os.environ.get(
+        "OA_AUTO_REVIEW_CALLBACK_TOKEN", ""
     )
     oa_auto_review_tobacco_license_qwen_ocr_model: str = os.environ.get(
         "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL", "qwen3.8-max"

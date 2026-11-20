@@ -83,6 +83,8 @@ class ManualReview(BaseModel):
     status: ManualReviewStatus
     reasons: list[str] = Field(default_factory=list)
     reviewer: str | None = None
+    operator_user_id: str | None = None
+    operator_name: str | None = None
     action: str | None = None
     comment: str | None = None
     reviewed_at: datetime | None = None

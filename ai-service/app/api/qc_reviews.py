@@ -4,7 +4,7 @@ from typing import Any, Literal, Protocol
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
-from app.api.auth import require_web_console_user
+from app.api.auth import require_manual_review_user, require_web_console_user
 from app.api.business_license_reviews import _review_response
 from app.integrations.mysql_client import MySqlFetchClient, mysql_settings_from_env
 from app.integrations.srm.food_production_license_tasks import (
@@ -23,6 +23,7 @@ from app.integrations.starrocks.batch_report_tasks import (
 )
 from app.models import ReviewResult
 from app.repositories import build_review_result_repository_from_env
+from app.repositories.review_result_repository import ManualReviewAlreadyCompleted, ManualReviewMutation
 from app.services.review_service import ReviewService, review_service
 
 
@@ -61,18 +62,20 @@ class QcReviewRepository(Protocol):
         reviewer_id: str,
         reviewer_username: str,
         reviewed_at: datetime,
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | ManualReviewMutation | None:
         ...
 
 
 class ManualReviewRequest(BaseModel):
     decision: Literal["approved", "rejected"]
     comment: str = Field(min_length=1, max_length=2000)
-    reviewer_id: str = Field(min_length=1, max_length=128)
+    reviewer_id: str | None = Field(default=None, max_length=128)
 
     @field_validator("comment", "reviewer_id")
     @classmethod
-    def reject_blank_text(cls, value: str) -> str:
+    def reject_blank_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         stripped = value.strip()
         if not stripped:
             raise ValueError("must not be blank")
@@ -275,18 +278,36 @@ def get_qc_review_detail(
 def manual_review_qc_review(
     task_id: str,
     request: ManualReviewRequest,
-    current_user: dict[str, Any] = Depends(require_web_console_user),
+    current_user: dict[str, Any] = Depends(require_manual_review_user),
     repository: QcReviewRepository = Depends(get_qc_review_repository),
 ) -> dict[str, Any]:
     reviewed_at = datetime.now().astimezone()
-    detail = repository.manual_review_qc_review(
-        task_id=task_id,
-        decision=request.decision,
-        comment=request.comment.strip(),
-        reviewer_id=request.reviewer_id.strip(),
-        reviewer_username=str(current_user.get("username") or ""),
-        reviewed_at=reviewed_at,
-    )
+    try:
+        detail = repository.manual_review_qc_review(
+            task_id=task_id,
+            decision=request.decision,
+            comment=request.comment.strip(),
+            reviewer_id=str(
+                current_user.get("external_id")
+                or current_user.get("username")
+                or "web-reviewer"
+            ),
+            reviewer_username=str(
+                current_user.get("display_name")
+                or current_user.get("username")
+                or ""
+            ),
+            reviewed_at=reviewed_at,
+        )
+    except ManualReviewAlreadyCompleted as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "MANUAL_REVIEW_ALREADY_COMPLETED",
+                "message": "该任务已经完成人工处置，不能修改原结论",
+                "current_decision": error.current_decision,
+            },
+        ) from error
     if detail is None:
         raise HTTPException(
             status_code=404,
@@ -295,6 +316,8 @@ def manual_review_qc_review(
                 "message": "未找到 QC 审核结果",
             },
         )
+    if isinstance(detail, ManualReviewMutation):
+        detail = repository.get_qc_review_detail(task_id) or {}
     payload = repository.get_by_task_id(task_id)
     return {
         **detail,

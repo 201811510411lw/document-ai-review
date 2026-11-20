@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from app.api.auth import me as api_v1_me
-from app.api.auth import require_web_console_user
+from app.api.auth import require_manual_review_user, require_web_console_user
 from app.api.business_license_reviews import (
     BusinessLicenseReviewReadRepository,
     get_review_read_repository,
@@ -31,6 +31,10 @@ from app.services.tobacco_review_cache import (
     save_tobacco_report,
 )
 from app.services.tobacco_license_files import TobaccoLicenseFileStore, TobaccoLicenseFileStoreError
+from app.repositories.review_result_repository import (
+    ManualReviewAlreadyCompleted,
+    ManualReviewMutation,
+)
 from app.services.tobacco_consistency_presentation import (
     with_tobacco_consistency_suggestion,
 )
@@ -85,7 +89,7 @@ class FrontendRepository(BusinessLicenseReviewReadRepository):
         reviewer_id: str,
         reviewer_username: str,
         reviewed_at: datetime,
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | ManualReviewMutation | None:
         ...
 
     def get_frontend_setting(self, key: str, default: Any = None) -> Any:
@@ -201,7 +205,14 @@ def review_list(
         )
         return {
             "records": [
-                _frontend_qc_record(row, force_status=row.get("frontend_status"))
+                _frontend_qc_record(
+                    row,
+                    force_status=(
+                        "flagged"
+                        if review_status == "flagged" and row.get("risk_level") == "HIGH"
+                        else row.get("frontend_status")
+                    ),
+                )
                 for row in payload.get("items", [])
             ],
             "stats": payload.get("stats", _frontend_workbench_stats([])),
@@ -320,7 +331,7 @@ def preview_review_source_file(
 def confirm_review(
     task_id: str,
     request: dict[str, Any] | None = None,
-    current_user: dict[str, Any] = Depends(get_wecom_frontend_user),
+    current_user: dict[str, Any] = Depends(require_manual_review_user),
     repository: FrontendRepository = Depends(get_review_read_repository),
 ) -> dict[str, Any]:
     snapshot = _submit_review_decision(
@@ -337,7 +348,7 @@ def confirm_review(
 def flag_review(
     task_id: str,
     request: dict[str, Any] | None = None,
-    current_user: dict[str, Any] = Depends(get_wecom_frontend_user),
+    current_user: dict[str, Any] = Depends(require_manual_review_user),
     repository: FrontendRepository = Depends(get_review_read_repository),
 ) -> dict[str, Any]:
     snapshot = _submit_review_decision(
@@ -840,16 +851,35 @@ def _submit_review_decision(
     comment: str,
     current_user: dict[str, Any],
 ) -> dict[str, Any]:
-    snapshot = repository.manual_review_qc_review(
-        task_id=task_id,
-        decision=decision,
-        comment=comment,
-        reviewer_id=str(current_user.get("username") or current_user.get("user_id") or "web-console"),
-        reviewer_username=str(current_user.get("display_name") or current_user.get("name") or ""),
-        reviewed_at=datetime.now().astimezone(),
-    )
+    try:
+        snapshot = repository.manual_review_qc_review(
+            task_id=task_id,
+            decision=decision,
+            comment=comment,
+            reviewer_id=str(
+                current_user.get("external_id")
+                or current_user.get("username")
+                or current_user.get("user_id")
+                or "web-console"
+            ),
+            reviewer_username=str(current_user.get("display_name") or current_user.get("name") or ""),
+            reviewed_at=datetime.now().astimezone(),
+        )
+    except ManualReviewAlreadyCompleted as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "MANUAL_REVIEW_ALREADY_COMPLETED",
+                "message": "该任务已经完成人工处置，不能修改原结论",
+                "current_decision": error.current_decision,
+            },
+        ) from error
     if snapshot is None:
         raise HTTPException(status_code=404, detail="记录不存在")
+    if isinstance(snapshot, ManualReviewMutation):
+        snapshot = repository.get_qc_review_detail(task_id)
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="记录不存在")
     return snapshot
 
 
@@ -903,6 +933,11 @@ def _frontend_tobacco_report(row: dict[str, Any], *, detail: bool = False) -> di
     oa = dict(row.get("oa") or source.get("oa") or {})
     failed_codes = {rule.get("rule_code") for rule in rules if not rule.get("passed")}
     manual_decision = str(row.get("manual_review_decision") or "")
+    manual_review = dict(row.get("manual_review") or {})
+    manual_decision = manual_decision or str(manual_review.get("decision") or "")
+    manual_review_status = str(
+        row.get("manual_review_status") or manual_review.get("status") or ""
+    )
     processing_status = {
         "RUNNING": "processing",
         "PENDING_MANUAL_REVIEW": "manual_review",
@@ -914,6 +949,8 @@ def _frontend_tobacco_report(row: dict[str, Any], *, detail: bool = False) -> di
         overall_result = "不通过"
     elif manual_decision == "approved":
         overall_result = "通过"
+    elif manual_decision == "request_more_info":
+        overall_result = "待补件"
     elif row.get("review_status") == "REVIEWED" and not row.get("needs_manual_review"):
         overall_result = "通过" if row.get("risk_level") == "NONE" else "不通过"
     elif row.get("review_status") == "FAILED":
@@ -959,7 +996,10 @@ def _frontend_tobacco_report(row: dict[str, Any], *, detail: bool = False) -> di
         "tobacco_license_person": tobacco.get("legal_person"),
         "comparison": comparison if detail else None,
         "rule_results": rules if detail else None,
-    "needs_manual_review": bool(row.get("needs_manual_review")),
+        "needs_manual_review": bool(row.get("needs_manual_review")),
+        "manual_review": manual_review,
+        "manual_review_status": manual_review_status,
+        "manual_review_decision": manual_decision or None,
         "risk_level": row.get("risk_level"),
         "oa": oa if detail and oa else None,
         "oa_callback": row.get("oa_callback") if detail else None,

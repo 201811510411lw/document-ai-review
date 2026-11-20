@@ -58,7 +58,8 @@ wecom:
     (project_root / ".env").write_text(
         "OPENAI_API_KEY=secret-key\n"
         "STARROCKS_USER=starrocks-user\n"
-        "STARROCKS_PASSWORD=starrocks-password\n",
+        "STARROCKS_PASSWORD=starrocks-password\n"
+        "OA_AUTO_REVIEW_CALLBACK_TOKEN=callback-secret-from-dotenv\n",
         encoding="utf-8",
     )
     _clear_project_env(monkeypatch)
@@ -82,6 +83,7 @@ wecom:
     assert os.environ["OA_AUTO_REVIEW_CALLBACK_URL"] == (
         "http://oa.example.test/api/bicallback/result"
     )
+    assert os.environ["OA_AUTO_REVIEW_CALLBACK_TOKEN"] == "callback-secret-from-dotenv"
     assert os.environ["OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL"] == (
         "qwen-oa-config"
     )

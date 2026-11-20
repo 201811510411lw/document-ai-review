@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from json import loads
 
 import pymysql
+import pytest
 
 from app.models import (
     ManualReview,
@@ -17,7 +18,12 @@ from app.repositories import (
     build_review_result_repository_from_env,
     reset_review_result_repository_cache,
 )
-from app.repositories.review_result_repository import _manual_review_payload, _try_create_index
+from app.repositories.review_result_repository import (
+    ManualReviewAlreadyCompleted,
+    ManualReviewMutation,
+    _manual_review_payload,
+    _try_create_index,
+)
 from app.services.review_service import ReviewService
 from app.workflows.runtime import ReviewGraphDefinition, ReviewRuntimeEntry
 from tests.mysql_repository_stub import install_mysql_repository_stub
@@ -131,6 +137,48 @@ def test_mysql_repository_returns_none_for_missing_task(monkeypatch):
     repository = _repository()
 
     assert repository.get_by_task_id("missing-task") is None
+
+
+def test_tobacco_manual_review_is_idempotent_and_persisted(monkeypatch):
+    install_mysql_repository_stub(monkeypatch)
+    repository = _repository()
+    result = build_tobacco_consistency_result("tobacco-manual-atomic")
+    repository.save(result)
+    reviewed_at = datetime(2026, 6, 8, 15, 0, tzinfo=timezone.utc)
+
+    first = repository.manual_review_qc_review(
+        task_id=result.task_id,
+        decision="approved",
+        comment="已核验原件",
+        reviewer_id="wecom-user-1",
+        reviewer_username="张三",
+        reviewed_at=reviewed_at,
+    )
+    assert isinstance(first, ManualReviewMutation)
+    loaded = repository.get_by_task_id(result.task_id)
+    assert loaded.manual_review.operator_user_id == "wecom-user-1"
+    assert loaded.manual_review.operator_name == "张三"
+    assert loaded.manual_review.action == "approved"
+
+    replay = repository.manual_review_qc_review(
+        task_id=result.task_id,
+        decision="approved",
+        comment="已核验原件",
+        reviewer_id="wecom-user-1",
+        reviewer_username="张三",
+        reviewed_at=datetime(2026, 6, 8, 15, 1, tzinfo=timezone.utc),
+    )
+    assert replay.idempotent is True
+
+    with pytest.raises(ManualReviewAlreadyCompleted):
+        repository.manual_review_qc_review(
+            task_id=result.task_id,
+            decision="rejected",
+            comment="改成驳回",
+            reviewer_id="wecom-user-2",
+            reviewer_username="李四",
+            reviewed_at=reviewed_at,
+        )
 
 
 def test_mysql_repository_reads_frontend_review_page_from_summary_projection(monkeypatch):
@@ -401,7 +449,7 @@ def test_review_service_without_repository_keeps_existing_no_persistence_behavio
     assert service.repository is None
 
 
-def test_request_more_info_keeps_review_pending():
+def test_request_more_info_completes_current_review_task():
     reviewed_at = datetime(2026, 8, 4, 10, 0, tzinfo=timezone.utc)
 
     updated = _manual_review_payload(
@@ -413,8 +461,8 @@ def test_request_more_info_keeps_review_pending():
         reviewed_at=reviewed_at,
     )
 
-    assert updated.status == ReviewStatus.PENDING_MANUAL_REVIEW
-    assert updated.needs_manual_review is True
+    assert updated.status == ReviewStatus.MANUAL_REVIEWED
+    assert updated.needs_manual_review is False
     assert updated.manual_review.action == "request_more_info"
 
 

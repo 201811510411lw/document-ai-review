@@ -8,6 +8,8 @@ import {
   callbackRecords,
   callbackStatusMeta,
   callbackSuccessMessage,
+  canRetryCallback,
+  hasManualDecision,
   manualActionConfig,
 } from '../src/features/tobacco/oaCallbackAudit.js'
 
@@ -28,11 +30,36 @@ const acknowledged = {
 }
 assert.deepEqual(callbackStatusMeta(acknowledged), { label: 'OA 已接受', type: 'success' })
 assert.equal(callbackDecisionLabel(acknowledged), '通过')
-assert.equal(callbackSuccessMessage('已人工通过', acknowledged), '已人工通过，OA 已接受')
+assert.equal(callbackSuccessMessage('已人工通过', acknowledged), '已人工通过，本地已保存，OA 已接受')
 
 const unconfirmed = { status: 'SENT', business_accepted: null }
 assert.equal(callbackStatusMeta(unconfirmed).label, 'HTTP 已投递，业务未确认')
-assert.match(callbackSuccessMessage('已驳回', unconfirmed), /等待 OA 确认/)
+assert.match(callbackSuccessMessage('已驳回', unconfirmed), /本地已保存.*尚未确认/)
+assert.match(callbackSuccessMessage('已要求补件'), /本地已保存.*状态未知/)
+assert.match(callbackSuccessMessage('已要求补件', { status: 'PENDING' }), /回传处理中/)
+assert.match(callbackSuccessMessage('已驳回', { status: 'FAILED' }), /本地已保存.*回传失败/)
+
+const manualReport = {
+  processing_status: 'failed',
+  manual_review: { status: 'COMPLETED', decision: 'rejected' },
+  oa: { requestid: 'req-1' },
+  oa_callback_history: [{ status: 'SENT', business_accepted: null }],
+}
+assert.equal(hasManualDecision(manualReport), true)
+assert.equal(canRetryCallback(manualReport), true)
+assert.equal(canRetryCallback({
+  ...manualReport,
+  manual_review: { status: 'PENDING', decision: null },
+}), true)
+assert.equal(canRetryCallback({
+  ...manualReport,
+  oa_callback_history: [{ status: 'FAILED', business_accepted: false }],
+  manual_review: { status: 'PENDING', decision: null },
+}), true)
+assert.equal(canRetryCallback({
+  ...manualReport,
+  oa_callback_history: [{ status: 'SENT', business_accepted: true }],
+}), false)
 
 const legacy = callbackRecords({ oa_callback: { status: 'SENT' } })
 assert.equal(legacy[0].legacy, true)
@@ -42,6 +69,8 @@ assert.deepEqual(
 )
 
 assert.match(detailSource, /OA 回调记录/)
+assert.match(detailSource, />重试 OA 回传<\/van-button>/)
+assert.doesNotMatch(detailSource, /manual-actions[\s\S]*重试 OA 回传/)
 assert.match(detailSource, /request_payload/)
 assert.match(detailSource, /response_body/)
 assert.match(detailSource, /van-dialog/)

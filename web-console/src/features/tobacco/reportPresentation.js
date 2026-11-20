@@ -9,7 +9,8 @@ export function reportSubjectLabel(report) {
 
 export function reportFilterStatus(report) {
   const result = report?.overall_result
-  return result === '通过' || result === '不通过' ? result : '待校验'
+  if (result === '通过' || result === '不通过' || result === '待补件') return result
+  return '待校验'
 }
 
 function reportDate(value) {

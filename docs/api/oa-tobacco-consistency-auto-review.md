@@ -170,7 +170,11 @@ POST /api/v1/tobacco-license-consistency/reviews/{task_id}/manual-review
 ```
 
 `decision` 支持 `APPROVE`、`REJECT` 和 `REQUEST_MORE_INFO`。报告不存在时返回 HTTP `404`
-和 `REVIEW_NOT_FOUND`。OA 来源任务人工复核完成后会回调最终人工结论。
+和 `REVIEW_NOT_FOUND`。人工处置和 OA 回传重试都要求当前企业微信用户属于配置的 reviewer/admin
+角色，操作人身份由服务端会话写入 `operator_user_id`、`operator_name`，请求体不能覆盖。
+同一任务以相同 action/comment/operator 重复提交时幂等返回且不重复回调；其他已完成处置返回
+HTTP `409` 和 `MANUAL_REVIEW_ALREADY_COMPLETED`。`REQUEST_MORE_INFO` 结束当前任务，后续应以
+新提交创建新任务。
 
 超时或回调投递异常时，工作台可在不改变审核结论、不重新执行 OCR/RPA 的前提下重发
 当前已持久化结果：
@@ -179,9 +183,11 @@ POST /api/v1/tobacco-license-consistency/reviews/{task_id}/manual-review
 POST /api/v1/tobacco-license-consistency/reviews/{task_id}/oa-callback
 ```
 
-该接口要求 Web 控制台登录态。非 OA 任务返回 HTTP `422` 和 `OA_IDENTITY_MISSING`；
-回调投递失败返回 HTTP `502` 和 `OA_CALLBACK_FAILED`。超时任务重发的仍是
-`decision=exception`、`retryable=true`，不会被改写为业务驳回。
+该接口要求当前企业微信用户具备 reviewer/admin 角色。非 OA 任务返回 HTTP `422` 和
+`OA_IDENTITY_MISSING`；已确认成功的回调或不可重试状态返回 HTTP `409`，投递失败返回 HTTP
+`502` 和 `OA_CALLBACK_FAILED`。重试只使用历史中保存的原始 `request_payload`，不重新执行
+OCR、RPA 或规则，也不改变原始人工操作人；重试发起人单独写入回调审计。只有失败或 HTTP 已送达
+但 OA 业务未确认的回调允许重试。
 
 ## 6. 读取 OA 结果载荷
 

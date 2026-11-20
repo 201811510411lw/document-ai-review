@@ -145,8 +145,9 @@ GET /health
 当前接口要求 `file.local_path`、`file.file_path` 或 `file.file_uri` 至少存在一个，且拒绝
 `ocr_text` 和 `file.stub_text`。本地路径只适用于受信任的服务端调用场景。
 
-营业执照人工复核的 `decision` 为 `approved` 或 `rejected`，并要求非空的
-`comment` 和 `reviewer_id`。
+营业执照人工复核的 `decision` 为 `approved` 或 `rejected`，并要求非空的 `comment`。
+`reviewer_id` 仅为历史客户端兼容字段，服务端忽略请求体中的操作人标识，改用当前企业微信
+会话中的 `external_id`，并要求该用户属于配置的 reviewer/admin。
 
 ## 5. 食品经营许可证审核
 
@@ -192,12 +193,12 @@ QC 人工复核请求：
 ```json
 {
   "decision": "approved",
-  "comment": "材料与来源信息一致",
-  "reviewer_id": "reviewer-id"
+  "comment": "材料与来源信息一致"
 }
 ```
 
-`decision` 当前只接受 `approved` 或 `rejected`。
+`decision` 当前只接受 `approved` 或 `rejected`。请求体中的 `reviewer_id` 即使保留也不会
+覆盖服务端会话身份。
 
 ## 7. 烟草证来源文件
 
@@ -236,7 +237,7 @@ OA 两个接口使用独立请求头 `X-OA-Token`，密钥由 `OA_AUTO_REVIEW_TO
 自动审核产生的人工复核映射为带 `REVIEW_REQUIRES_MANUAL_REVIEW` 的非重试 transport
 `exception`，并携带 `review_decision=manual_review`、`next_node_review_required=true`，由 OA
 进入专用人工审批节点；明确要求补件时同样使用非重试 `exception`，但设置
-`next_node_review_required=false`。持久化业务结论不变。最终结果以无认证 JSON POST 到固定回调地址，
+`next_node_review_required=false`。持久化业务结论不变。最终结果以带 `X-OA-Callback-Token` 请求头的 JSON POST 到固定回调地址，
 并携带原始 `workflow_id`、`requestid`、`submission_version` 和 `store_code`。完整请求和响应见
 [`docs/api/oa-tobacco-license-consistency.md`](api/oa-tobacco-license-consistency.md)。
 证据可靠时，0 项字段差异返回 `pass`，1..3 项返回 `manual_review` 并流转专用人工审批节点，
@@ -281,7 +282,8 @@ OA callback 的 `result.data.rpa_verification`、以及 `oa-result` 轮询响应
 批量请求使用 `store_identifiers` 数组；返回每个门店的 `completed` 或 `failed` 结果，单项
 失败不会中止其余项目。
 
-控制台审核接口使用 Web Console 会话认证；OA 专用入口使用 `X-OA-Token`。系统只向
+控制台查询接口使用 Web Console 会话认证；烟草证人工处置和 OA 回传重试还要求当前企业微信用户为
+配置的 reviewer/admin，操作人身份由服务端会话确定；OA 专用入口使用 `X-OA-Token`。系统只向
 服务端配置的固定 OA 回调地址推送最终结果，不接受请求方指定任意 callback URL。更完整的对接说明见
 [api/oa-tobacco-consistency-auto-review.md](api/oa-tobacco-consistency-auto-review.md)。
 

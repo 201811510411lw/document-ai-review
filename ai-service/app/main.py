@@ -58,8 +58,15 @@ def start_scheduler():
         import logging
         logging.getLogger(__name__).warning("定时调度器启动失败（不影响 API）: %s", e)
     try:
+        if not settings.oa_auto_review_callback_url.strip():
+            raise ValueError("OA callback URL is not configured")
+        if not settings.oa_auto_review_callback_token.strip():
+            raise ValueError("OA callback token is not configured")
         recovery_repository = build_review_result_repository_from_env()
-        callback_client = HttpOaAutoReviewCallbackClient(settings.oa_auto_review_callback_url)
+        callback_client = HttpOaAutoReviewCallbackClient(
+            settings.oa_auto_review_callback_url,
+            callback_token=settings.oa_auto_review_callback_token,
+        )
         oa_source_settings = mysql_settings_from_env("OA_SOURCE_MYSQL")
         oa_source_client = MySqlFetchClient(oa_source_settings, source_tables=OA_MYSQL_TOBACCO_SOURCE_TABLES)
         _oa_recovery_scheduler = OaReviewRecoveryScheduler(

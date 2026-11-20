@@ -85,13 +85,14 @@ tobacco_consistency:
 web_console_auth:
   username: reviewer
 
-# OA 自动审核共享密钥放在 .env 的 OA_AUTO_REVIEW_TOKEN，不提交到配置文件。
+# OA 自动审核入站密钥放在 .env 的 OA_AUTO_REVIEW_TOKEN，结果回调密钥放在
+# .env 的 OA_AUTO_REVIEW_CALLBACK_TOKEN；两者不复用，也不提交到配置文件。
 oa_auto_review:
   # OA 烟草证许可证号识别专用模型；通用烟草证流程仍使用 qwen3.5-ocr。
   tobacco_license_qwen_ocr_model: qwen3.8-max
   callback_url: http://oa.example.com/api/bicallback/result
 
-# 企业微信登录和通知路由配置；密钥和 worker 令牌放在 .env。
+# 企业微信登录和通知路由配置；密钥、角色用户 ID 和 worker 令牌放在 .env。
 wecom:
   corp_id: your-corp-id
   agent_id: your-agent-id

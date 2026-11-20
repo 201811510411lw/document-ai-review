@@ -297,6 +297,12 @@ class StubMySQLCursor:
                 "business_license_fields_json",
                 "tobacco_license_fields_json",
                 "source_evidence_json",
+                "manual_review_status",
+                "manual_review_decision",
+                "manual_review_comment",
+                "manual_review_reviewer_id",
+                "manual_review_reviewer_username",
+                "manual_review_reviewed_at",
                 "created_at",
                 "updated_at",
             ]

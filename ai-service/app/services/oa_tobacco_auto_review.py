@@ -127,6 +127,10 @@ class OaTobaccoAutoReviewService:
         error: str | None = None,
         callback_state: dict[str, Any] | None = None,
     ) -> None:
+        record_state = getattr(self._repository, "record_oa_callback_state", None)
+        if callback_state is not None and callable(record_state):
+            record_state(task_id, callback_state)
+            return
         result = self._repository.get_by_task_id(task_id)
         if result is None:
             return

@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from dataclasses import dataclass
 from json import dumps, loads
 from queue import Empty, LifoQueue
 from threading import Lock
@@ -63,6 +64,20 @@ _DOCUMENT_TYPE_PROJECTION_TABLES = {
     "business_tobacco_consistency": "tobacco_consistency_reviews",
     "product_report": "product_report_reviews",
 }
+
+
+@dataclass(frozen=True)
+class ManualReviewMutation:
+    task_id: str
+    decision: str
+    idempotent: bool = False
+
+
+class ManualReviewAlreadyCompleted(RuntimeError):
+    def __init__(self, task_id: str, *, current_decision: str | None) -> None:
+        self.task_id = task_id
+        self.current_decision = current_decision
+        super().__init__("manual review is already completed")
 
 
 def _projection_table_for_document_type(document_type: str) -> str | None:
@@ -241,6 +256,50 @@ class MySQLReviewResultRepository:
             return None
         return ReviewResult.model_validate_json(row["payload_json"])
 
+    def record_oa_callback_state(
+        self,
+        task_id: str,
+        callback_state: dict[str, Any],
+    ) -> ReviewResult | None:
+        """Append callback audit under a row lock without replacing review state."""
+        self._ensure_schema_once()
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT payload_json FROM review_results WHERE task_id = %s FOR UPDATE",
+                    (task_id,),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    return None
+                result = ReviewResult.model_validate_json(row["payload_json"])
+                skill_result = dict(result.skill_result or {})
+                history = list(skill_result.get("oa_callback_history") or [])
+                history.append(jsonable_encoder(callback_state))
+                updated = result.model_copy(
+                    update={
+                        "skill_result": {
+                            **skill_result,
+                            "oa_callback": jsonable_encoder(callback_state),
+                            "oa_callback_history": history[-50:],
+                        },
+                    }
+                )
+                cursor.execute(
+                    """
+                    UPDATE review_results
+                    SET payload_json = %s, created_at = %s
+                    WHERE task_id = %s
+                    """,
+                    (
+                        updated.model_dump_json(),
+                        updated.created_at.isoformat(),
+                        task_id,
+                    ),
+                )
+            connection.commit()
+        return updated
+
     def list_review_results(self) -> list[ReviewResult]:
         """Read persisted results for recovery/补偿 jobs."""
         self._ensure_schema_once()
@@ -299,6 +358,7 @@ class MySQLReviewResultRepository:
                     SELECT *
                     FROM business_license_reviews
                     WHERE task_id = %s
+                    FOR UPDATE
                     """,
                     (task_id,),
                 )
@@ -306,10 +366,51 @@ class MySQLReviewResultRepository:
                 if existing is None:
                     return None
                 cursor.execute(
-                    "SELECT payload_json FROM review_results WHERE task_id = %s",
+                    "SELECT payload_json FROM review_results WHERE task_id = %s FOR UPDATE",
                     (task_id,),
                 )
                 payload_row = cursor.fetchone()
+                current_result = (
+                    ReviewResult.model_validate_json(payload_row["payload_json"])
+                    if payload_row is not None
+                    else None
+                )
+                current_review = (
+                    current_result.manual_review
+                    if current_result is not None
+                    else None
+                )
+                if current_review is not None and current_review.status == ManualReviewStatus.COMPLETED:
+                    current_operator_id = current_review.operator_user_id or current_review.reviewer
+                    if (
+                        current_review.action == decision
+                        and (current_review.comment or "") == comment
+                        and current_operator_id == reviewer_id
+                    ):
+                        connection.commit()
+                        return dict(existing)
+                    raise ManualReviewAlreadyCompleted(
+                        task_id,
+                        current_decision=current_review.action,
+                    )
+                if (
+                    current_result is None
+                    and str(existing.get("manual_review_status") or "") == "COMPLETED"
+                ):
+                    current_operator_id = str(
+                        existing.get("manual_review_reviewer_id") or ""
+                    )
+                    if (
+                        existing.get("manual_review_decision") == decision
+                        and str(existing.get("manual_review_comment") or "") == comment
+                        and current_operator_id == reviewer_id
+                    ):
+                        connection.commit()
+                        return dict(existing)
+                    raise ManualReviewAlreadyCompleted(
+                        task_id,
+                        current_decision=existing.get("manual_review_decision"),
+                    )
                 updated_payload = (
                     _manual_review_payload(
                         payload_json=payload_row["payload_json"],
@@ -398,6 +499,8 @@ class MySQLReviewResultRepository:
                                 "comment": comment,
                                 "reviewer_id": reviewer_id,
                                 "reviewer_username": reviewer_username,
+                                "operator_user_id": reviewer_id,
+                                "operator_name": reviewer_username,
                             },
                             ensure_ascii=False,
                         ),
@@ -1034,7 +1137,11 @@ class MySQLReviewResultRepository:
             "stats": {
                 "total": int(stats.get("total") or 0),
                 "pending": int(stats.get("pending") or 0),
-                "confirmed": int(stats.get("confirmed") or 0),
+                # Workbench "confirmed" means handled, including flagged records.
+                "confirmed": max(
+                    int(stats.get("total") or 0) - int(stats.get("pending") or 0),
+                    0,
+                ),
                 "flagged": int(stats.get("flagged") or 0),
             },
             "filtered_total": filtered_total,
@@ -1113,18 +1220,42 @@ class MySQLReviewResultRepository:
         reviewer_id: str,
         reviewer_username: str,
         reviewed_at: datetime,
-    ) -> dict[str, Any] | None:
+    ) -> ManualReviewMutation | None:
         self._ensure_schema_once()
         table = self._qc_projection_table_for_task(task_id)
         reviewed_at_text = reviewed_at.isoformat()
-        requests_more_info = decision == "request_more_info"
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT payload_json FROM review_results WHERE task_id = %s",
+                    "SELECT payload_json FROM review_results WHERE task_id = %s FOR UPDATE",
                     (task_id,),
                 )
                 payload_row = cursor.fetchone()
+                current_result = (
+                    ReviewResult.model_validate_json(payload_row["payload_json"])
+                    if payload_row is not None
+                    else None
+                )
+                if current_result is not None and current_result.manual_review.status == ManualReviewStatus.COMPLETED:
+                    current_review = current_result.manual_review
+                    current_operator_id = (
+                        current_review.operator_user_id or current_review.reviewer
+                    )
+                    if (
+                        current_review.action == decision
+                        and (current_review.comment or "") == comment
+                        and current_operator_id == reviewer_id
+                    ):
+                        connection.commit()
+                        return ManualReviewMutation(
+                            task_id=task_id,
+                            decision=decision,
+                            idempotent=True,
+                        )
+                    raise ManualReviewAlreadyCompleted(
+                        task_id,
+                        current_decision=current_review.action,
+                    )
                 updated_payload = (
                     _manual_review_payload(
                         payload_json=payload_row["payload_json"],
@@ -1154,8 +1285,8 @@ class MySQLReviewResultRepository:
                         WHERE task_id = %s
                         """,
                         (
-                            "PENDING_MANUAL_REVIEW" if requests_more_info else "MANUAL_REVIEWED",
-                            1 if requests_more_info else 0,
+                            "MANUAL_REVIEWED",
+                            0,
                             "COMPLETED",
                             decision,
                             comment,
@@ -1183,12 +1314,10 @@ class MySQLReviewResultRepository:
                     WHERE task_id = %s
                     """,
                     (
-                        "PENDING_MANUAL_REVIEW" if requests_more_info else "MANUAL_REVIEWED",
-                        1 if requests_more_info else 0,
+                        "MANUAL_REVIEWED",
+                        0,
                         decision,
-                        _frontend_status_after_manual_decision(
-                            decision, requests_more_info=requests_more_info,
-                        ),
+                        _frontend_status_after_manual_decision(decision),
                         reviewed_at_text,
                         task_id,
                     ),
@@ -1196,7 +1325,7 @@ class MySQLReviewResultRepository:
             connection.commit()
         if table is None and updated_payload is None:
             return None
-        return self.get_qc_review_detail(task_id)
+        return ManualReviewMutation(task_id=task_id, decision=decision)
 
     def _qc_projection_table_for_task(self, task_id: str) -> str | None:
         for table in (
@@ -2023,6 +2152,12 @@ class MySQLReviewResultRepository:
                 )
                 for ddl in (
                     "ALTER TABLE tobacco_consistency_reviews ADD COLUMN source_created_at VARCHAR(64)",
+                    "ALTER TABLE tobacco_consistency_reviews ADD COLUMN manual_review_status VARCHAR(64)",
+                    "ALTER TABLE tobacco_consistency_reviews ADD COLUMN manual_review_decision VARCHAR(32)",
+                    "ALTER TABLE tobacco_consistency_reviews ADD COLUMN manual_review_comment TEXT",
+                    "ALTER TABLE tobacco_consistency_reviews ADD COLUMN manual_review_reviewer_id VARCHAR(128)",
+                    "ALTER TABLE tobacco_consistency_reviews ADD COLUMN manual_review_reviewer_username VARCHAR(128)",
+                    "ALTER TABLE tobacco_consistency_reviews ADD COLUMN manual_review_reviewed_at VARCHAR(64)",
                 ):
                     _try_add_column(cursor, ddl)
                 cursor.execute(
@@ -2387,10 +2522,16 @@ class MySQLReviewResultRepository:
                 business_license_fields_json,
                 tobacco_license_fields_json,
                 source_evidence_json,
+                manual_review_status,
+                manual_review_decision,
+                manual_review_comment,
+                manual_review_reviewer_id,
+                manual_review_reviewer_username,
+                manual_review_reviewed_at,
                 created_at,
                 updated_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
                 source_record_id = VALUES(source_record_id),
                 source_created_at = VALUES(source_created_at),
@@ -2408,6 +2549,12 @@ class MySQLReviewResultRepository:
                 business_license_fields_json = VALUES(business_license_fields_json),
                 tobacco_license_fields_json = VALUES(tobacco_license_fields_json),
                 source_evidence_json = VALUES(source_evidence_json),
+                manual_review_status = VALUES(manual_review_status),
+                manual_review_decision = VALUES(manual_review_decision),
+                manual_review_comment = VALUES(manual_review_comment),
+                manual_review_reviewer_id = VALUES(manual_review_reviewer_id),
+                manual_review_reviewer_username = VALUES(manual_review_reviewer_username),
+                manual_review_reviewed_at = VALUES(manual_review_reviewed_at),
                 created_at = VALUES(created_at),
                 updated_at = VALUES(updated_at)
             """,
@@ -2853,6 +3000,8 @@ def _qc_business_license_detail(snapshot: dict[str, Any]) -> dict[str, Any]:
             "comment": snapshot.get("manual_review_comment"),
             "reviewer_id": snapshot.get("manual_review_reviewer_id"),
             "reviewer_username": snapshot.get("manual_review_reviewer_username"),
+            "operator_user_id": snapshot.get("manual_review_reviewer_id"),
+            "operator_name": snapshot.get("manual_review_reviewer_username"),
             "reviewed_at": snapshot.get("manual_review_reviewed_at"),
             "reasons": [],
         },
@@ -2884,6 +3033,8 @@ def _qc_food_license_detail(snapshot: dict[str, Any]) -> dict[str, Any]:
             "comment": snapshot.get("manual_review_comment"),
             "reviewer_id": snapshot.get("manual_review_reviewer_id"),
             "reviewer_username": snapshot.get("manual_review_reviewer_username"),
+            "operator_user_id": snapshot.get("manual_review_reviewer_id"),
+            "operator_name": snapshot.get("manual_review_reviewer_username"),
             "reviewed_at": snapshot.get("manual_review_reviewed_at"),
             "reasons": [],
         },
@@ -3001,6 +3152,11 @@ def _qc_tobacco_consistency_detail_from_result(review_result: ReviewResult) -> d
             "comment": review_result.manual_review.comment,
             "reviewer_id": review_result.manual_review.reviewer,
             "reviewer_username": review_result.manual_review.reviewer,
+            "operator_user_id": (
+                review_result.manual_review.operator_user_id
+                or review_result.manual_review.reviewer
+            ),
+            "operator_name": review_result.manual_review.operator_name,
             "reviewed_at": (
                 review_result.manual_review.reviewed_at.isoformat()
                 if review_result.manual_review.reviewed_at else None
@@ -3305,13 +3461,9 @@ def _summary_frontend_status(row: dict[str, Any]) -> str:
     return "flagged" if str(row.get("risk_level") or "") == "HIGH" else "pending"
 
 
-def _frontend_status_after_manual_decision(
-    decision: str,
-    *,
-    requests_more_info: bool = False,
-) -> str:
-    if requests_more_info:
-        return "pending"
+def _frontend_status_after_manual_decision(decision: str) -> str:
+    # REQUEST_MORE_INFO is a completed operator action; the new submission is
+    # a separate task and must not keep this task in the actionable queue.
     return "flagged" if decision == "rejected" else "confirmed"
 
 
@@ -3494,9 +3646,12 @@ def _manual_review_payload(
     reviewed_at: datetime,
 ) -> ReviewResult:
     result = ReviewResult.model_validate_json(payload_json)
-    requests_more_info = decision == "request_more_info"
     audit_event = AuditEvent(
-        event_type="BUSINESS_LICENSE_MANUAL_REVIEW",
+        event_type=(
+            "BUSINESS_LICENSE_MANUAL_REVIEW"
+            if result.document_type == "business_license"
+            else "MANUAL_REVIEW"
+        ),
         message=_manual_review_audit_message(decision),
         occurred_at=reviewed_at,
         details={
@@ -3504,20 +3659,20 @@ def _manual_review_payload(
             "comment": comment,
             "reviewer_id": reviewer_id,
             "reviewer_username": reviewer_username,
+            "operator_user_id": reviewer_id,
+            "operator_name": reviewer_username,
         },
     )
     return result.model_copy(
         update={
-            "status": (
-                ReviewStatus.PENDING_MANUAL_REVIEW
-                if requests_more_info
-                else ReviewStatus.MANUAL_REVIEWED
-            ),
-            "needs_manual_review": requests_more_info,
+            "status": ReviewStatus.MANUAL_REVIEWED,
+            "needs_manual_review": False,
             "manual_review": ManualReview(
                 status=ManualReviewStatus.COMPLETED,
                 reasons=result.manual_review.reasons,
                 reviewer=reviewer_id,
+                operator_user_id=reviewer_id,
+                operator_name=reviewer_username,
                 action=decision,
                 comment=comment,
                 reviewed_at=reviewed_at,
@@ -3880,6 +4035,7 @@ def _tobacco_consistency_projection(review_result: ReviewResult) -> dict[str, An
     source_evidence = dict(skill_result.get("source_evidence") or {})
     source = dict(source_evidence.get("source") or {})
     comparison = dict(skill_result.get("comparison") or {})
+    manual_review = review_result.manual_review
     return {
         "task_id": review_result.task_id,
         "source_record_id": source.get("record_id"),
@@ -3898,6 +4054,14 @@ def _tobacco_consistency_projection(review_result: ReviewResult) -> dict[str, An
         "business_license_fields_json": _json_dumps(business_fields),
         "tobacco_license_fields_json": _json_dumps(tobacco_fields),
         "source_evidence_json": _json_dumps(source_evidence),
+        "manual_review_status": manual_review.status.value,
+        "manual_review_decision": manual_review.action,
+        "manual_review_comment": manual_review.comment,
+        "manual_review_reviewer_id": manual_review.operator_user_id or manual_review.reviewer,
+        "manual_review_reviewer_username": manual_review.operator_name,
+        "manual_review_reviewed_at": (
+            manual_review.reviewed_at.isoformat() if manual_review.reviewed_at else None
+        ),
         "created_at": review_result.created_at.isoformat(),
         "updated_at": review_result.updated_at.isoformat(),
     }
@@ -3922,6 +4086,12 @@ def _tobacco_consistency_projection_values(projection: dict[str, Any]) -> tuple[
         projection["business_license_fields_json"],
         projection["tobacco_license_fields_json"],
         projection["source_evidence_json"],
+        projection["manual_review_status"],
+        projection["manual_review_decision"],
+        projection["manual_review_comment"],
+        projection["manual_review_reviewer_id"],
+        projection["manual_review_reviewer_username"],
+        projection["manual_review_reviewed_at"],
         projection["created_at"],
         projection["updated_at"],
     )

@@ -52,6 +52,7 @@ class HttpOaAutoReviewCallbackClient:
         self,
         callback_url: str,
         *,
+        callback_token: str | None = None,
         timeout_seconds: float = 10.0,
         max_attempts: int = 3,
         sleep: Callable[[float], None] = default_sleep,
@@ -62,6 +63,7 @@ class HttpOaAutoReviewCallbackClient:
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
         self._callback_url = callback_url.strip()
+        self._callback_token = callback_token.strip() if callback_token else None
         self._callback_target = _safe_callback_target(parsed)
         self._timeout_seconds = timeout_seconds
         self._max_attempts = max_attempts
@@ -89,10 +91,13 @@ class HttpOaAutoReviewCallbackClient:
                 self._callback_target,
             )
             try:
+                headers = {"Content-Type": "application/json"}
+                if self._callback_token:
+                    headers["X-OA-Callback-Token"] = self._callback_token
                 response = httpx.post(
                     self._callback_url,
                     json=payload.model_dump(mode="json"),
-                    headers={"Content-Type": "application/json"},
+                    headers=headers,
                     timeout=self._timeout_seconds,
                     follow_redirects=False,
                 )

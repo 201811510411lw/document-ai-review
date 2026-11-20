@@ -1,10 +1,33 @@
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 from urllib.parse import parse_qs, urlparse
 
 from app.api import auth as auth_api
 from app.core.config import settings
 from app.integrations.wecom.client import WecomUser
 from app.main import app
+
+
+def test_manual_review_user_requires_configured_wecom_role(monkeypatch):
+    monkeypatch.setattr(settings, "wecom_reviewer_user_ids", "reviewer-1")
+    monkeypatch.setattr(settings, "wecom_admin_user_ids", "admin-1")
+
+    assert auth_api.require_manual_review_user(
+        {"provider": "wecom", "external_id": "reviewer-1"}
+    )["role"] == "reviewer"
+    assert auth_api.require_manual_review_user(
+        {"provider": "wecom", "external_id": "admin-1"}
+    )["role"] == "admin"
+
+    try:
+        auth_api.require_manual_review_user(
+            {"provider": "wecom", "external_id": "other-user"}
+        )
+    except HTTPException as error:
+        assert error.status_code == 403
+        assert error.detail["code"] == "MANUAL_REVIEW_FORBIDDEN"
+    else:
+        raise AssertionError("unconfigured WeCom user must not review")
 
 
 def test_wecom_provider_reports_configuration(monkeypatch):

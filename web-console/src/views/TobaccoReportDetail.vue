@@ -223,14 +223,14 @@
           <div class="callback-header-actions">
             <span>{{ callbackRecordsView.length }} 次</span>
             <van-button
-              v-if="canRetryOaCallback && !canManualReview"
+              v-if="canRetryOaCallback"
               size="small"
               plain
               type="primary"
               icon="replay"
               :loading="callbackLoading"
               @click="retryOaCallback"
-            >重新回调 OA</van-button>
+            >重试 OA 回传</van-button>
           </div>
         </header>
         <van-notice-bar
@@ -281,7 +281,6 @@
             <span>提交前需在确认框中核对原件、官网验真和字段差异。</span>
           </div>
           <div class="manual-actions__buttons">
-            <van-button v-if="canRetryOaCallback" size="small" plain type="primary" icon="replay" :loading="callbackLoading" @click="retryOaCallback">重新回调 OA</van-button>
             <van-button size="small" type="primary" :loading="manualLoading" @click="openManualReview('APPROVE')">人工通过</van-button>
             <van-button size="small" plain type="danger" :loading="manualLoading" @click="openManualReview('REJECT')">驳回</van-button>
             <van-button size="small" plain :loading="manualLoading" @click="openManualReview('REQUEST_MORE_INFO')">要求补件</van-button>
@@ -348,6 +347,9 @@ import {
   callbackStatusMeta,
   callbackSuccessMessage,
   callbackTriggerLabel,
+  canRetryCallback,
+  hasManualDecision,
+  manualDecision,
   formatAuditJson,
   manualActionConfig,
 } from '@/features/tobacco/oaCallbackAudit.js'
@@ -365,11 +367,15 @@ const manualComment = ref('')
 const rpaVerification = ref(null)
 const rpaCapability = ref(null)
 const screenshotFailed = ref(false)
-const manuallyDecided = computed(() => (
-  callbackRecords(report.value).some((record) => record.trigger === 'manual_review')
-))
+const manuallyDecided = computed(() => hasManualDecision(report.value))
 const resultMeta = computed(() => {
   const result = report.value?.overall_result
+  if (manuallyDecided.value) {
+    const decision = manualDecision(report.value)
+    if (decision === 'approved' || decision === 'APPROVE') return { label: '人工通过', tone: 'passed', icon: 'success' }
+    if (decision === 'request_more_info' || decision === 'REQUEST_MORE_INFO') return { label: '待补件', tone: 'pending', icon: 'warning-o' }
+    return { label: '人工驳回', tone: 'failed', icon: 'cross' }
+  }
   if (report.value?.processing_status === 'processing') return { label: '审核处理中', tone: 'pending', icon: 'clock-o' }
   if (['manual_review', 'failed'].includes(report.value?.processing_status)) {
     return { label: '待人工处理', tone: 'pending', icon: 'warning-o' }
@@ -380,11 +386,11 @@ const resultMeta = computed(() => {
 })
 
 // 超时失败仍然是可人工处置的 OA 任务；不能只允许正常的 manual_review 状态。
-const canManualReview = computed(() => ['manual_review', 'failed'].includes(report.value?.processing_status))
-const canRetryOaCallback = computed(() => (
-  report.value?.processing_status !== 'processing'
-  && Boolean(report.value?.oa?.requestid)
+const canManualReview = computed(() => (
+  ['manual_review', 'failed'].includes(report.value?.processing_status)
+  && !manuallyDecided.value
 ))
+const canRetryOaCallback = computed(() => canRetryCallback(report.value))
 const manualDialogConfig = computed(() => manualActionConfig(pendingDecision.value))
 const callbackRecordsView = computed(() => callbackRecords(report.value))
 const comparisonFields = computed(() => {

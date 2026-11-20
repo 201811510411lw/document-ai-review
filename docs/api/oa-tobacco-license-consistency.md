@@ -55,7 +55,7 @@ OA 无需传入 `submission_version`。系统使用 `workflow_id + requestid` �
 
 ## 结果回调
 
-审核完成后，服务使用 `application/json`、无认证方式向服务端配置的
+审核完成后，服务使用 `application/json`，并在 `X-OA-Callback-Token` 请求头中携带独立回调密钥，向服务端配置的
 `oa_auto_review.callback_url` 发起 `POST`。当前 UAT 地址为
 `https://oa.lsym.cn:8080/api/bicallback/result`。请求体如下：
 
@@ -199,6 +199,7 @@ Windows PowerShell 可改为 `$env:OA_AUTO_REVIEW_TOKEN = '<shared-secret>'`。�
 
 ```dotenv
 OA_AUTO_REVIEW_TOKEN=<strong-random-secret>
+OA_AUTO_REVIEW_CALLBACK_TOKEN=<strong-random-callback-secret>
 ```
 
 ```yaml
@@ -208,4 +209,4 @@ oa_auto_review:
 
 OA 调用地址必须指向实际部署且 OA 网络可达的服务，Pod 也必须能够访问回调地址。
 当前后台任务不是持久化队列；Pod 在审核或投递期间重启可能中断回调，此时 OA 使用轮询接口
-恢复结果。回调使用明文 HTTP 且没有认证，只应在受控网络中使用。
+恢复结果。回调应使用 HTTPS，并且必须校验 `X-OA-Callback-Token`；只应在受控网络中使用。

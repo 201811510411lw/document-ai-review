@@ -119,6 +119,13 @@ const metrics = computed(() => [
     tone: 'danger',
   },
   {
+    label: '待补件',
+    icon: 'warning-o',
+    value: '待补件',
+    count: props.records.filter((r) => r.overall_result === '待补件').length,
+    tone: 'warning',
+  },
+  {
     label: '异常待处理',
     icon: 'warning-o',
     value: '待校验',
@@ -150,6 +157,7 @@ function resultMeta(report) {
   if (report.processing_status === 'processing') return { icon: 'clock-o', tone: 'exception', label: '审核处理中' }
   if (report.overall_result === '通过') return { icon: 'success', tone: 'pass', label: '自动通过' }
   if (report.overall_result === '不通过') return { icon: 'cross', tone: 'reject', label: '驳回' }
+  if (report.overall_result === '待补件') return { icon: 'warning-o', tone: 'exception', label: '待补件' }
   return { icon: 'warning', tone: 'exception', label: '异常待处理' }
 }
 
@@ -157,6 +165,7 @@ function statusLabel(report) {
   if (report.processing_status === 'processing') return '审核处理中'
   if (report.overall_result === '通过') return '自动通过'
   if (report.overall_result === '不通过') return '驳回'
+  if (report.overall_result === '待补件') return '待补件'
   return '异常待处理'
 }
 
@@ -183,7 +192,7 @@ function openReport(taskId) {
 .report-center { color: #323233; }
 
 /* 统计卡片 */
-.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+.metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
 .metric { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 8px; border: 1px solid #ebedf0; border-radius: 8px; background: #fff; cursor: pointer; transition: all .15s; }
 .metric:active { transform: scale(.96); }
 .metric strong { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; color: #323233; }
