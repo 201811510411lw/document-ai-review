@@ -64,12 +64,19 @@ class StubMySQLCursor:
         if compact.startswith("select count(*) as total from review_results"):
             self.result = {"total": len(self.storage["review_results"])}
             return
-        if compact.startswith("select results.payload_json from review_results as results left join review_summary_index"):
+        if compact.startswith("select results.task_id, results.payload_json from review_results as results left join review_summary_index"):
             indexed = self.storage["review_summary_index"]
-            self.result = [
+            self.storage["summary_backfill_queries"] += 1
+            last_task_id = str(params[0]) if params else ""
+            rows = [
                 row for task_id, row in self.storage["review_results"].items()
-                if task_id not in indexed
-            ][:100]
+                if task_id > last_task_id
+                and (task_id not in indexed or indexed[task_id].get("frontend_status") is None)
+            ]
+            rows.sort(key=lambda row: row["task_id"])
+            if "limit %s" in compact:
+                rows = rows[: int(params[1])]
+            self.result = rows
             return
         if compact.startswith("select * from review_summary_index"):
             rows = _filter_frontend_summary_rows(self.storage, compact, params)
@@ -676,6 +683,7 @@ def install_mysql_repository_stub(monkeypatch):
         "executed_sql": [],
         "review_results": {},
         "review_summary_index": {},
+        "summary_backfill_queries": 0,
         "business_license_reviews": {},
         "business_license_review_audit_events": [],
         "wecom_notification_queue": [],

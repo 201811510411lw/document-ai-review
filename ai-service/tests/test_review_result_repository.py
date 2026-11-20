@@ -37,6 +37,11 @@ def test_optional_index_creation_does_not_block_read_write_database_user():
         "CREATE INDEX idx_review_summary_frontend_type_created "
         "ON review_summary_index (frontend_status, document_type, created_at)",
     )
+    _try_create_index(
+        IndexPermissionDeniedCursor(),
+        "CREATE INDEX idx_review_summary_created_task "
+        "ON review_summary_index (created_at, task_id)",
+    )
 
 
 def build_review_result(task_id: str = "review-task-mysql") -> ReviewResult:
@@ -157,6 +162,65 @@ def test_mysql_repository_reads_frontend_review_page_from_summary_projection(mon
     )
 
     assert label_payload["filtered_total"] == 2
+
+
+def test_mysql_repository_backfills_summary_index_in_bounded_batches(monkeypatch):
+    storage = install_mysql_repository_stub(monkeypatch)
+    repository = _repository()
+    results = [build_review_result(f"summary-backfill-{index}") for index in range(101)]
+    storage["review_results"] = {
+        result.task_id: {
+            "task_id": result.task_id,
+            "payload_json": result.model_dump_json(),
+            "created_at": result.created_at.isoformat(),
+        }
+        for result in results
+    }
+
+    payload = repository.list_frontend_reviews(
+        document_type="food_license",
+        limit=1000,
+        offset=0,
+    )
+
+    assert payload["stats"]["total"] == 101
+    assert payload["filtered_total"] == 101
+    assert len(storage["review_summary_index"]) == 101
+    assert storage["summary_backfill_queries"] == 3
+    backfill_sql = [
+        " ".join(sql.lower().split())
+        for sql in storage["executed_sql"]
+        if "left join review_summary_index" in sql.lower()
+    ]
+    assert backfill_sql
+    assert all("order by results.task_id asc" in sql for sql in backfill_sql)
+    assert all("limit %s" in sql for sql in backfill_sql)
+    assert all("order by results.created_at" not in sql for sql in backfill_sql)
+
+    repository.list_frontend_reviews(document_type="food_license", limit=1, offset=0)
+
+    assert storage["summary_backfill_queries"] == 3
+
+
+def test_mysql_repository_rechecks_backfill_after_new_claim(monkeypatch):
+    storage = install_mysql_repository_stub(monkeypatch)
+    repository = _repository()
+    seed = build_review_result("summary-seed")
+    repository.save(seed)
+
+    repository.list_frontend_reviews(document_type="food_license", limit=1, offset=0)
+    assert storage["summary_backfill_queries"] == 1
+
+    claimed = build_review_result("summary-new-claim").model_copy(
+        update={"status": ReviewStatus.RUNNING}
+    )
+    assert repository.claim(claimed) is True
+    assert claimed.task_id not in storage["review_summary_index"]
+
+    repository.list_frontend_reviews(document_type="food_license", limit=1, offset=0)
+
+    assert claimed.task_id in storage["review_summary_index"]
+    assert storage["summary_backfill_queries"] == 3
 
 
 def test_mysql_repository_claim_is_atomic_and_releasable(monkeypatch):

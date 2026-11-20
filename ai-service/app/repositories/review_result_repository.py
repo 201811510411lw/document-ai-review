@@ -44,6 +44,7 @@ BUSINESS_LICENSE_REVIEW_ROW_COLUMNS = """
 
 _REPOSITORY_CACHE: dict[tuple[Any, ...], "MySQLReviewResultRepository"] = {}
 _repository_cache_lock = Lock()
+_SUMMARY_INDEX_BACKFILL_BATCH_SIZE = 100
 
 _QC_PROJECTION_TABLES = (
     "business_license_reviews",
@@ -91,6 +92,8 @@ class MySQLReviewResultRepository:
     def __init__(self, settings: MySqlSettings, *, pool_size: int = 5) -> None:
         self.settings = settings
         self._schema_ready = False
+        self._summary_index_backfill_complete = False
+        self._summary_index_backfill_lock = Lock()
         self._pool_size = max(1, pool_size)
         self._pool: LifoQueue = LifoQueue(maxsize=self._pool_size)
         self._pool_lock = Lock()
@@ -143,6 +146,10 @@ class MySQLReviewResultRepository:
                 )
                 claimed = cursor.rowcount == 1
             connection.commit()
+        if claimed:
+            # A claim creates a payload before the workflow writes its summary projection.
+            with self._summary_index_backfill_lock:
+                self._summary_index_backfill_complete = False
         return claimed
 
     def release_claim(self, review_result: ReviewResult) -> None:
@@ -1244,25 +1251,43 @@ class MySQLReviewResultRepository:
         )
 
     def _backfill_review_summary_index(self, cursor) -> None:
-        """Backfill historical summaries needed by the frontend read model."""
-        cursor.execute(
-            """
-            SELECT results.payload_json
-            FROM review_results AS results
-            LEFT JOIN review_summary_index AS summary
-                ON summary.task_id = results.task_id
-            WHERE summary.task_id IS NULL OR summary.frontend_status IS NULL
-            ORDER BY results.created_at DESC
-                """
-        )
-        for stored in cursor.fetchall():
-            payload_json = stored.get("payload_json")
-            if not payload_json:
-                continue
-            self._save_review_summary_index(
-                cursor,
-                ReviewResult.model_validate_json(payload_json),
-            )
+        """Backfill historical summaries in primary-key ordered batches."""
+        if self._summary_index_backfill_complete:
+            return
+
+        with self._summary_index_backfill_lock:
+            if self._summary_index_backfill_complete:
+                return
+
+            last_task_id = ""
+            while True:
+                cursor.execute(
+                    """
+                    SELECT results.task_id, results.payload_json
+                    FROM review_results AS results
+                    LEFT JOIN review_summary_index AS summary
+                        ON summary.task_id = results.task_id
+                    WHERE results.task_id > %s
+                      AND (summary.task_id IS NULL OR summary.frontend_status IS NULL)
+                    ORDER BY results.task_id ASC
+                    LIMIT %s
+                    """,
+                    (last_task_id, _SUMMARY_INDEX_BACKFILL_BATCH_SIZE),
+                )
+                rows = cursor.fetchall()
+                if not rows:
+                    self._summary_index_backfill_complete = True
+                    return
+
+                for stored in rows:
+                    payload_json = stored.get("payload_json")
+                    if not payload_json:
+                        continue
+                    self._save_review_summary_index(
+                        cursor,
+                        ReviewResult.model_validate_json(payload_json),
+                    )
+                last_task_id = str(rows[-1]["task_id"])
 
     def _all_qc_review_rows(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -1653,6 +1678,7 @@ class MySQLReviewResultRepository:
                         INDEX idx_review_summary_credit_code (credit_code)
                         , INDEX idx_review_summary_expire_created (expire_status, created_at)
                         , INDEX idx_review_summary_frontend_type_created (frontend_status, document_type, created_at)
+                        , INDEX idx_review_summary_created_task (created_at, task_id)
                     ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
                     """
                 )
@@ -1669,6 +1695,11 @@ class MySQLReviewResultRepository:
                     cursor,
                     "CREATE INDEX idx_review_summary_frontend_type_created "
                     "ON review_summary_index (frontend_status, document_type, created_at)",
+                )
+                _try_create_index(
+                    cursor,
+                    "CREATE INDEX idx_review_summary_created_task "
+                    "ON review_summary_index (created_at, task_id)",
                 )
                 cursor.execute(
                     """
@@ -3419,7 +3450,7 @@ def _try_create_index(cursor, ddl: str) -> None:
     try:
         cursor.execute(ddl)
     except pymysql.err.OperationalError as error:
-        # The index improves frontend query performance but is not required for correctness.
+        # Keep compatibility with read/write users that cannot add optional indexes.
         if error.args and error.args[0] in {1061, 1142}:
             return
         raise
