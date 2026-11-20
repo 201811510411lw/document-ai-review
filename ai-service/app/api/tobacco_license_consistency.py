@@ -1,7 +1,9 @@
+import base64
 import logging
 from datetime import datetime
 from typing import Any, Literal
 
+import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -77,6 +79,8 @@ logger = logging.getLogger(__name__)
 REQUIRED_CONSISTENCY_DOCUMENT_ROLES = frozenset(
     {"business_license", "tobacco_license"}
 )
+_OA_RPA_SCREENSHOT_TIMEOUT_SECONDS = 10.0
+_OA_RPA_SCREENSHOT_MAX_BYTES = 10 * 1024 * 1024
 
 
 def _comparison_verdict(
@@ -1218,19 +1222,8 @@ def _oa_response(result: ReviewResult) -> dict[str, Any]:
     if decision == "exception":
         persisted_error = skill_result.get("oa_error")
         if isinstance(persisted_error, dict):
-            data["error"] = persisted_error
+            data["error"] = dict(persisted_error)
 
-    screenshot_url = (data.get("rpa_verification") or {}).get("screenshot_url")
-    if isinstance(screenshot_url, str) and screenshot_url.strip():
-        screenshot_note = f"官网验真截图：{screenshot_url.strip()}"
-        for field in (
-            "pass_reason_text",
-            "reject_reason_text",
-            "manual_review_reason_text",
-        ):
-            value = data.get(field)
-            if isinstance(value, str) and value.strip() and screenshot_note not in value:
-                data[field] = f"{value.rstrip()}\n{screenshot_note}"
     return {"code": 0, "message": "success", "data": data}
 
 
@@ -1261,6 +1254,7 @@ def _oa_callback_response(result: ReviewResult) -> dict[str, Any]:
         )
         if manual_action == "request_more_info":
             data["next_node_review_required"] = False
+    _attach_oa_rpa_view_url(data)
     return response
 
 
@@ -1335,3 +1329,65 @@ def _oa_rpa_view(rpa_info: Any) -> dict[str, Any] | None:
     if status == "ERROR":
         payload["error_message"] = "烟草证官网验真未可靠完成"
     return payload
+
+
+def _attach_oa_rpa_view_url(data: dict[str, Any]) -> None:
+    """Put the RPA screenshot Base64 in the OA field for the final transport state."""
+    rpa_info = data.get("rpa_verification")
+    if not isinstance(rpa_info, dict):
+        return
+    view_url = _oa_rpa_screenshot_base64(rpa_info.get("screenshot_url"))
+    if not view_url:
+        return
+
+    if data.get("decision") in {"pass", "reject"}:
+        data["view_url"] = view_url
+        return
+
+    error = data.get("error")
+    if isinstance(error, dict):
+        error["view_url"] = view_url
+
+
+def _oa_rpa_screenshot_base64(value: Any) -> str | None:
+    """Resolve an RPA screenshot URL/Data URL to the raw Base64 image value."""
+    normalized = normalize_screenshot_value(value)
+    if not normalized:
+        return None
+
+    if normalized.startswith("data:"):
+        try:
+            header, encoded = normalized.split(",", 1)
+        except ValueError:
+            return None
+        if ";base64" not in header.lower():
+            return None
+        encoded = "".join(encoded.split())
+        return encoded or None
+
+    if normalized.startswith(("http://", "https://")):
+        try:
+            response = httpx.get(
+                normalized,
+                timeout=_OA_RPA_SCREENSHOT_TIMEOUT_SECONDS,
+                follow_redirects=True,
+            )
+            response.raise_for_status()
+            content = response.content
+            if not content or len(content) > _OA_RPA_SCREENSHOT_MAX_BYTES:
+                logger.warning(
+                    "OA 回调 RPA 截图不可用: empty_or_too_large size=%s",
+                    len(content),
+                )
+                return None
+            return base64.b64encode(content).decode("ascii")
+        except Exception as error:
+            logger.warning(
+                "OA 回调 RPA 截图转 Base64 失败: error_type=%s",
+                type(error).__name__,
+            )
+            return None
+
+    if normalized.startswith("blob:"):
+        return None
+    return "".join(normalized.split())

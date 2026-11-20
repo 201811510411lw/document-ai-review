@@ -250,8 +250,10 @@ callback 暂时保留完整 `rule_results`，其中失败规则带非空 `sugges
 OA callback 的 `result.data.rpa_verification`、以及 `oa-result` 轮询响应的
 `data.callback.rpa_verification` 中提供受控的官网验真证据：
 `status`、`certificate_no`、`verified_at`、`result_label` 和可供 OA/前端展示的
-`screenshot_url`；不会暴露影刀原始响应。存在截图地址时，`pass_reason_text`、
-`reject_reason_text` 或 `manual_review_reason_text` 会追加“官网验真截图：<URL>”。
+`screenshot_url`；不会暴露影刀原始响应。OA callback 另将截图转为裸 Base64：
+`pass`/`reject` 放在 `result.data.view_url`，`exception`（包括自动
+`manual_review` 映射）放在 `result.data.error.view_url`。截图不会再追加到
+`pass_reason_text`、`reject_reason_text` 或 `manual_review_reason_text`。
 人工驳回和要求补件必须提供非空 `comment`。详情响应包含 `oa_callback` 和
 `oa_callback_history`，用于查看实际请求 JSON、目标地址、HTTP 状态、接收端响应和业务确认结果。
 
@@ -330,7 +332,8 @@ GET /api/v1/tobacco-license/rpa-verify/{task_id}
 `responseId` 表示官网请求没有形成可判定结果，映射为 `ERROR`。
 
 影刀验真截图应作为 `result` 或 `robotParams.outputs` 中名为 `screenshot_url` 的字符串返回，
-并指向 OA 和 Web Console 均可访问的图片地址。系统保存该地址，不在审核结果或 OA 评价中嵌入图片二进制。
+可以是图片地址、Data URL 或裸 Base64。系统保存该来源值；发送 OA callback 时，图片地址会被
+下载并转换为裸 Base64，放入对应结果的 `view_url` 字段，不再嵌入 OA 评价文本。
 
 ### 9.4 Callback
 

@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -10,6 +11,7 @@ from app.api.auth import require_oa_token
 from app.api.tobacco_license_consistency import (
     OaAutoReviewRequest,
     _oa_response,
+    _oa_callback_response,
     _run_oa_auto_review_and_callback,
     create_oa_auto_review,
     get_consistency_oa_result,
@@ -301,7 +303,21 @@ def test_pass_callback_includes_standard_ocr_review_reason():
     assert "field_checks" not in data
 
 
-def test_oa_callback_exposes_rpa_screenshot_and_adds_it_to_evaluation_text():
+def test_oa_callback_puts_rpa_screenshot_base64_in_view_url(monkeypatch):
+    def get(url, **kwargs):
+        assert url == "https://files.example.test/rpa/verify.png"
+        assert kwargs["follow_redirects"] is True
+        return httpx.Response(
+            200,
+            content=b"image-bytes",
+            headers={"Content-Type": "image/png"},
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(
+        "app.api.tobacco_license_consistency.httpx.get",
+        get,
+    )
     result = _result().model_copy(
         update={
             "skill_result": {
@@ -317,7 +333,7 @@ def test_oa_callback_exposes_rpa_screenshot_and_adds_it_to_evaluation_text():
         }
     )
 
-    data = _oa_response(result)["data"]
+    data = _oa_callback_response(result)["data"]
 
     assert data["rpa_verification"] == {
         "status": "AUTHENTIC",
@@ -326,9 +342,156 @@ def test_oa_callback_exposes_rpa_screenshot_and_adds_it_to_evaluation_text():
         "result_label": "官网验真通过",
         "screenshot_url": "https://files.example.test/rpa/verify.png",
     }
-    assert data["pass_reason_text"].endswith(
-        "\n官网验真截图：https://files.example.test/rpa/verify.png"
+    assert data["view_url"] == "aW1hZ2UtYnl0ZXM="
+    assert "官网验真截图" not in data["pass_reason_text"]
+
+
+def test_oa_callback_puts_reject_rpa_screenshot_in_data_view_url(monkeypatch):
+    monkeypatch.setattr(
+        "app.api.tobacco_license_consistency.httpx.get",
+        lambda url, **kwargs: httpx.Response(
+            200,
+            content=b"reject-image",
+            request=httpx.Request("GET", url),
+        ),
     )
+    result = _result(
+        _rule(
+            "TOBACCO_LICENSE_NO_FOR_CONSISTENCY",
+            details={"expected": "has license", "actual": None, "difference": "missing"},
+        ),
+        _rule(
+            "BUSINESS_TOBACCO_SUBJECT_NAME_MATCH",
+            details={"expected": "A", "actual": "B", "difference": "value_mismatch"},
+        ),
+        _rule(
+            "BUSINESS_TOBACCO_ADDRESS_MATCH",
+            details={"expected": "A", "actual": "B", "difference": "value_mismatch"},
+        ),
+        _rule(
+            "BUSINESS_TOBACCO_PERSON_MATCH",
+            details={"expected": "A", "actual": "B", "difference": "value_mismatch"},
+        ),
+    ).model_copy(update={
+        "skill_result": {
+            "rpa_verification": {
+                "status": "FAILED",
+                "screenshot_url": "https://files.example.test/rpa/reject.png",
+            }
+        }
+    })
+
+    data = _oa_callback_response(result)["data"]
+
+    assert data["decision"] == "reject"
+    assert data["view_url"] == "cmVqZWN0LWltYWdl"
+    assert "error" not in data
+    assert "官网验真截图" not in data["reject_reason_text"]
+
+
+def test_oa_callback_puts_manual_review_rpa_screenshot_in_error_view_url(monkeypatch):
+    monkeypatch.setattr(
+        "app.api.tobacco_license_consistency.httpx.get",
+        lambda url, **kwargs: httpx.Response(
+            200,
+            content=b"manual-image",
+            request=httpx.Request("GET", url),
+        ),
+    )
+    result = _result(
+        _rule(
+            "BUSINESS_TOBACCO_SUBJECT_NAME_MATCH",
+            details={"expected": "A", "actual": "B", "difference": "value_mismatch"},
+        )
+    ).model_copy(update={
+        "skill_result": {
+            "rpa_verification": {
+                "status": "AUTHENTIC",
+                "screenshot_url": "https://files.example.test/rpa/manual.png",
+            }
+        }
+    })
+
+    data = _oa_callback_response(result)["data"]
+
+    assert data["decision"] == "exception"
+    assert data["review_decision"] == "manual_review"
+    assert data["error"]["code"] == "REVIEW_REQUIRES_MANUAL_REVIEW"
+    assert data["error"]["view_url"] == "bWFudWFsLWltYWdl"
+    assert "view_url" not in data
+    assert "官网验真截图" not in data["manual_review_reason_text"]
+
+
+def test_oa_callback_puts_exception_rpa_screenshot_in_error_view_url():
+    result = _result().model_copy(update={
+        "status": ReviewStatus.FAILED,
+        "needs_manual_review": True,
+        "skill_result": {
+            "rpa_verification": {
+                "status": "ERROR",
+                "screenshot_url": "data:image/png;base64,ZXhjZXB0aW9uLWltYWdl",
+            }
+        },
+    })
+
+    data = _oa_callback_response(result)["data"]
+
+    assert data["decision"] == "exception"
+    assert data["error"]["code"] == "RPA_VERIFICATION_FAILED"
+    assert data["error"]["view_url"] == "ZXhjZXB0aW9uLWltYWdl"
+    assert "view_url" not in data
+
+
+def test_oa_callback_keeps_decision_when_rpa_screenshot_download_fails(monkeypatch):
+    def get(url, **kwargs):
+        raise RuntimeError("screenshot unavailable")
+
+    monkeypatch.setattr(
+        "app.api.tobacco_license_consistency.httpx.get",
+        get,
+    )
+    result = _result().model_copy(update={
+        "skill_result": {
+            "rpa_verification": {
+                "status": "AUTHENTIC",
+                "screenshot_url": "https://files.example.test/rpa/unavailable.png",
+            }
+        }
+    })
+
+    data = _oa_callback_response(result)["data"]
+
+    assert data["decision"] == "pass"
+    assert "view_url" not in data
+    assert "官网验真截图" not in data["pass_reason_text"]
+
+
+def test_oa_callback_does_not_mutate_persisted_exception_error():
+    persisted_error = {
+        "code": "AUTO_REVIEW_FAILED",
+        "message": "自动审核执行失败",
+        "retryable": True,
+    }
+    result = _result().model_copy(update={
+        "status": ReviewStatus.FAILED,
+        "needs_manual_review": True,
+        "skill_result": {
+            "oa_error": persisted_error,
+            "rpa_verification": {
+                "status": "ERROR",
+                "screenshot_url": "data:image/png;base64,cGVyc2lzdGVkLWltYWdl",
+            },
+        },
+    })
+
+    data = _oa_callback_response(result)["data"]
+
+    assert data["error"]["view_url"] == "cGVyc2lzdGVkLWltYWdl"
+    assert persisted_error == {
+        "code": "AUTO_REVIEW_FAILED",
+        "message": "自动审核执行失败",
+        "retryable": True,
+    }
 
 
 def test_small_confirmed_mismatch_callback_uses_manual_review_exception():
