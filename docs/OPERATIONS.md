@@ -16,11 +16,11 @@
 OA 自动审核必须配置独立的 `OA_AUTO_REVIEW_TOKEN`。未配置或请求头
 `X-OA-Token` 不匹配时，触发和轮询接口均返回 HTTP 401。
 OA 结果回调地址通过 YAML 的 `oa_auto_review.callback_url` 配置。未配置时触发接口返回
-HTTP 503 `OA_CALLBACK_NOT_CONFIGURED`。当前 OA 接收端不要求回调鉴权，因此
-`OA_AUTO_REVIEW_CALLBACK_TOKEN` 为可选配置；未配置时服务发送无认证回调，配置后才在
-`X-OA-Callback-Token` 请求头中发送。该 token 不得回退复用入站 `OA_AUTO_REVIEW_TOKEN`，也不得
-写入日志或回调审计。修改 ConfigMap 或 Secret 后必须确认 Deployment 已滚动，并在新 Pod 进程中
-核对实际加载配置，不能只检查 Git 或 ConfigMap。
+HTTP 503 `OA_CALLBACK_NOT_CONFIGURED`；回调还必须配置独立的
+`OA_AUTO_REVIEW_CALLBACK_TOKEN`，由服务在 `X-OA-Callback-Token` 请求头发送，缺失时返回
+HTTP 503 `OA_CALLBACK_TOKEN_NOT_CONFIGURED`。该 token 与入站 `OA_AUTO_REVIEW_TOKEN` 分离，
+不得写入日志或回调审计。修改 ConfigMap 或 Secret 后必须确认 Deployment 已滚动，并在新 Pod
+进程中核对实际加载地址，不能只检查 Git 或 ConfigMap。
 
 ## 数据库准备
 

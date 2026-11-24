@@ -60,6 +60,8 @@ def start_scheduler():
     try:
         if not settings.oa_auto_review_callback_url.strip():
             raise ValueError("OA callback URL is not configured")
+        if not settings.oa_auto_review_callback_token.strip():
+            raise ValueError("OA callback token is not configured")
         recovery_repository = build_review_result_repository_from_env()
         callback_client = HttpOaAutoReviewCallbackClient(
             settings.oa_auto_review_callback_url,

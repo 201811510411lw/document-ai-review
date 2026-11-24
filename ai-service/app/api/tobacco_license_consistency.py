@@ -217,6 +217,8 @@ def get_oa_manual_review_callback_client() -> OaAutoReviewCallbackClient | None:
 def _oa_callback_configuration_error() -> tuple[str, str] | None:
     if not settings.oa_auto_review_callback_url.strip():
         return ("OA_CALLBACK_NOT_CONFIGURED", "OA 审核结果回调地址未配置")
+    if not settings.oa_auto_review_callback_token.strip():
+        return ("OA_CALLBACK_TOKEN_NOT_CONFIGURED", "OA 审核结果回调 token 未配置")
     return None
 
 
