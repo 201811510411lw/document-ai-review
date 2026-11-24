@@ -237,7 +237,8 @@ OA 两个接口使用独立请求头 `X-OA-Token`，密钥由 `OA_AUTO_REVIEW_TO
 自动审核产生的人工复核映射为带 `REVIEW_REQUIRES_MANUAL_REVIEW` 的非重试 transport
 `exception`，并携带 `review_decision=manual_review`、`next_node_review_required=true`，由 OA
 进入专用人工审批节点；明确要求补件时同样使用非重试 `exception`，但设置
-`next_node_review_required=false`。持久化业务结论不变。最终结果以带 `X-OA-Callback-Token` 请求头的 JSON POST 到固定回调地址，
+`next_node_review_required=false`。持久化业务结论不变。最终结果以 JSON POST 到固定回调地址；仅在配置
+`OA_AUTO_REVIEW_CALLBACK_TOKEN` 时携带 `X-OA-Callback-Token` 请求头，
 并携带原始 `workflow_id`、`requestid`、`submission_version` 和 `store_code`。完整请求和响应见
 [`docs/api/oa-tobacco-license-consistency.md`](api/oa-tobacco-license-consistency.md)。
 证据可靠时，0 项字段差异返回 `pass`，1..3 项返回 `manual_review` 并流转专用人工审批节点，
