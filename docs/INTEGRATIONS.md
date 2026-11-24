@@ -23,7 +23,7 @@
 | SRM / StarRocks 来源 | `starrocks.host/port/database`，对应 `STARROCKS_HOST/PORT/DATABASE` | `STARROCKS_USER`、`STARROCKS_PASSWORD` |
 | Review Result MySQL | `review_result_mysql.host/port/database`，对应 `REVIEW_RESULT_MYSQL_HOST/PORT/DATABASE` | `REVIEW_RESULT_MYSQL_USER`、`REVIEW_RESULT_MYSQL_PASSWORD` |
 | OA ecology 源库 | `oa_source_mysql.host/port/database`，对应 `OA_SOURCE_MYSQL_HOST/PORT/DATABASE`；数据库为 `ecology` | `OA_SOURCE_MYSQL_USER`、`OA_SOURCE_MYSQL_PASSWORD`，应使用只读账号 |
-| OA 自动审核 | `TOBACCO_CONSISTENCY_OA_BUSINESS_LICENSE_FIELD` 等 `tobacco_consistency.oa_*` 配置来源字段；`OA_AUTO_REVIEW_CALLBACK_URL` / `oa_auto_review.callback_url` 配置结果接收地址 | `OA_AUTO_REVIEW_TOKEN` 用于触发和轮询的 `X-OA-Token`；`OA_AUTO_REVIEW_CALLBACK_TOKEN` 用于结果回调的 `X-OA-Callback-Token`，二者必须分离 |
+| OA 自动审核 | `TOBACCO_CONSISTENCY_OA_BUSINESS_LICENSE_FIELD` 等 `tobacco_consistency.oa_*` 配置来源字段；`OA_AUTO_REVIEW_CALLBACK_URL` / `oa_auto_review.callback_url` 配置结果接收地址 | `OA_AUTO_REVIEW_TOKEN` 用于触发和轮询的 `X-OA-Token`；可选的 `OA_AUTO_REVIEW_CALLBACK_TOKEN` 仅在接收端启用鉴权时用于结果回调，且不得与入站 token 复用 |
 | 企业微信 | `wecom.corp_id/agent_id/notification_base_url` 及角色配置，对应 `WECOM_CORP_ID`、`WECOM_AGENT_ID` 等 | `WECOM_SECRET`；通知 worker 另用 `WECOM_WORKER_TOKEN` |
 | OCR / LLM | provider、模型、超时等；例如 `BUSINESS_LICENSE_VISION_PROVIDER`、`ALIYUN_OCR_API_URL`、`OPENAI_BASE_URL` | `ALIYUN_OCR_APPCODE`、`OPENAI_API_KEY` |
 | 影刀 RPA | `rpa_verification.tobacco_license.*`，对应启用开关、base URL、access key ID、`RPA_VERIFICATION_YINDAO_ROBOT_UUID`、精确账号和超时参数 | `RPA_YINDAO_ACCESS_KEY_SECRET` |

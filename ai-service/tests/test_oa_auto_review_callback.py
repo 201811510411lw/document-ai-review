@@ -462,19 +462,37 @@ def test_callback_client_requires_server_side_url(monkeypatch):
     assert error.value.detail["code"] == "OA_CALLBACK_NOT_CONFIGURED"
 
 
-def test_callback_client_requires_independent_callback_token(monkeypatch):
+def test_callback_client_sends_unauthenticated_callback_when_token_is_empty(monkeypatch):
+    captured = {}
+
+    def post(url, **kwargs):
+        captured.update(kwargs)
+        return httpx.Response(
+            200,
+            json={"code": 0, "message": "received"},
+            request=httpx.Request("POST", url),
+        )
+
     monkeypatch.setattr(
         settings,
         "oa_auto_review_callback_url",
         "https://oa.example.test/api/bicallback/result",
     )
     monkeypatch.setattr(settings, "oa_auto_review_callback_token", "")
+    monkeypatch.setattr("app.services.oa_auto_review_callback.httpx.post", post)
 
-    with pytest.raises(HTTPException) as error:
-        get_oa_auto_review_callback_client()
+    callback_client = get_oa_auto_review_callback_client()
+    callback_client.send(
+        OaAutoReviewCallbackPayload(
+            workflow_id=614,
+            requestid=584412,
+            store_code="0001",
+            result={"code": 0, "message": "success", "data": {}},
+        )
+    )
 
-    assert error.value.status_code == 503
-    assert error.value.detail["code"] == "OA_CALLBACK_TOKEN_NOT_CONFIGURED"
+    assert isinstance(callback_client, HttpOaAutoReviewCallbackClient)
+    assert "X-OA-Callback-Token" not in captured["headers"]
 
 
 def test_callback_client_records_unconfirmed_empty_2xx_response(monkeypatch):
