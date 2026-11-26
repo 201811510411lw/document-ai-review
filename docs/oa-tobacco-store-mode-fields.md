@@ -45,13 +45,13 @@ OA 字段应作为门店模式的首要依据。营业执照附件数量及 OCR 
 ods_oa_ecology_formtable_main_283_cdc
 ```
 
-当前仓库运行代码直接查询 OA ecology MySQL 的 `formtable_main_283`；仓库 StarRocks 建表脚本定义的是每日全量表 `ods_oa_ecology_formtable_main_283_df`，其中已经包含 `mdms` 和 `mdms1` 字段。
+当前仓库运行代码直接查询 OA ecology MySQL 的 `formtable_main_111`；仓库 StarRocks 建表脚本定义的是每日全量表 `ods_oa_ecology_formtable_main_283_df`，其中已经包含 `mdms` 和 `mdms1` 字段。
 
 本次实现继续使用 OA ecology MySQL，不会把运行来源切换到 StarRocks。部署验收时仍需确认实际 OA MySQL 表存在这两个字段，并核对 OA MySQL、StarRocks `_cdc` 表与 `_df` 表中的字段语义是否一致。
 
 ## 当前实现状态
 
-截至 2026-09-04，OA 自动审核已经从源端 MySQL `formtable_main_283` 读取 `mdms` 和 `mdms1`，并按本文档规则确定门店模式。原始字段值、最终 `review_mode` 和 `review_mode_source=oa_mysql_fields` 会保存在来源证据快照中。
+OA 自动审核从源端 MySQL `formtable_main_111` 读取 `mdms` 和 `mdms1`，并按本文档规则确定门店模式。原始字段值、最终 `review_mode` 和 `review_mode_source=oa_mysql_fields` 会保存在来源证据快照中。
 
 当前处理步骤为：
 

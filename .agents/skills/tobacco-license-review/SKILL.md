@@ -28,10 +28,10 @@ ods_oa_ecology_imagefile_df
 烟草证流程：
 
 - `workflow_requestbase.WORKFLOWID = 614`。
-- 表单主表为 `formtable_main_283`。
-- 烟草证附件 ID 字段为 `formtable_main_283.ycxsxkz`。
-- 营业执照附件 ID 字段是 `formtable_main_283.yyzz`。该字段可能包含一张单店营业执照，也可能同时包含店中店的烟草持证主体营业执照和加盟店营业执照，不能只按 OA 字段或上传顺序指定角色。
-- OA 自动审核从源端 MySQL `formtable_main_283` 读取 `mdms` 和 `mdms1`：仅 `mdms` 非空时为单店 `standard`，仅 `mdms1` 非空时为店中店 `store_in_store`。字段值只表示烟草是否经过收银系统，不影响一致性审核；双空、双非空或同一请求附件行的字段空值位置不一致时返回非重试来源错误，不得回退到附件数量猜测门店模式。
+- 源端 MySQL 表单主表为 `formtable_main_111`；StarRocks ODS 历史映射仍使用 `ods_oa_ecology_formtable_main_283_df`。
+- 烟草证附件 ID 字段为 `formtable_main_111.ycxsxkz`。
+- 营业执照附件 ID 字段是 `formtable_main_111.yyzz`。该字段可能包含一张单店营业执照，也可能同时包含店中店的烟草持证主体营业执照和加盟店营业执照，不能只按 OA 字段或上传顺序指定角色。
+- OA 自动审核从源端 MySQL `formtable_main_111` 读取 `mdms` 和 `mdms1`：仅 `mdms` 非空时为单店 `standard`，仅 `mdms1` 非空时为店中店 `store_in_store`。字段值只表示烟草是否经过收银系统，不影响一致性审核；双空、双非空或同一请求附件行的字段空值位置不一致时返回非重试来源错误，不得回退到附件数量猜测门店模式。
 - 同址门牌照片、政府机构地址证明等补充材料来自同一 OA 表单的其他附件字段；当前不预设其技术字段名。没有完成技术字段映射时，不得把地址近似自动判为一致。
 - 附件链路：`ycxsxkz -> docdetail.ID -> docimagefile.DOCID/IMAGEFILEID -> imagefile.IMAGEFILEID/FILEREALPATH`。
 - OA 文件优先使用本地 NAS 挂载路径 `/data` 读取。

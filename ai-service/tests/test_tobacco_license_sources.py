@@ -121,7 +121,7 @@ def test_build_source_by_request_sql_supports_oa_mysql_table_names():
         tables=OA_MYSQL_TOBACCO_SOURCE_TABLES,
     )
 
-    assert "FROM formtable_main_283 f" in sql
+    assert "FROM formtable_main_111 f" in sql
     assert "JOIN workflow_requestbase r" in sql
     assert "LEFT JOIN docdetail d" in sql
     assert "LEFT JOIN docimagefile dif" in sql

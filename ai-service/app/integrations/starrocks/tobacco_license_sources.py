@@ -64,7 +64,7 @@ STARROCKS_TOBACCO_SOURCE_TABLES = {
 }
 
 OA_MYSQL_TOBACCO_SOURCE_TABLES = {
-    "form": "formtable_main_283",
+    "form": "formtable_main_111",
     "request": "workflow_requestbase",
     "docdetail": "docdetail",
     "docimagefile": "docimagefile",
