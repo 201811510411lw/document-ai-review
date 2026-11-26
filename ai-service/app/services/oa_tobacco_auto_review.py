@@ -26,7 +26,10 @@ from app.services.tobacco_consistency_extraction import (
     extract_consistency_document_results,
     resolved_consistency_fields,
 )
-from app.services.tobacco_license_files import TobaccoLicenseFileStore
+from app.services.tobacco_license_files import (
+    TobaccoLicenseFileStore,
+    TobaccoLicenseFileStoreError,
+)
 from app.services.tobacco_rpa_verification import (
     execute_tobacco_rpa_verification,
     run_tobacco_rpa_precheck,
@@ -311,6 +314,24 @@ class OaTobaccoAutoReviewService:
             )
         except OaReviewClaimLostError:
             return _claim_lost(task_id)
+        except TobaccoLicenseFileStoreError as error:
+            logger.exception(
+                "[OA自动审核][NAS文件准备失败] task_id=%s requestid=%s source_error_code=%s",
+                task_id,
+                command.requestid,
+                error.code,
+            )
+            return self._error_after_release(
+                claim,
+                task_id,
+                "SOURCE_FILE_PREPARATION_FAILED",
+                "OA 附件准备失败，未进入官网验真",
+                retryable=True,
+                details={
+                    "source_error_code": error.code,
+                    "reason": str(error),
+                },
+            )
         except Exception:
             logger.exception(
                 "[OA自动审核][NAS文件准备失败] task_id=%s requestid=%s",
@@ -321,7 +342,7 @@ class OaTobaccoAutoReviewService:
                 claim,
                 task_id,
                 "SOURCE_FILE_PREPARATION_FAILED",
-                "OA 附件准备失败",
+                "OA 附件准备失败，未进入官网验真",
                 retryable=True,
             )
 

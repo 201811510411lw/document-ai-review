@@ -96,6 +96,39 @@ def test_recovery_still_backfills_terminal_result(monkeypatch):
     assert source_evidence["workflow_id"] == 614
 
 
+def test_recovery_skips_terminal_source_file_preparation_failure(monkeypatch):
+    source_queries = []
+    monkeypatch.setattr(
+        "app.services.oa_review_recovery.fetch_tobacco_license_source_files_by_request",
+        lambda *args, **kwargs: source_queries.append((args, kwargs)),
+    )
+    result = _result(ReviewStatus.FAILED)
+    skill_result = dict(result.skill_result or {})
+    skill_result["oa_error"] = {
+        "code": "SOURCE_FILE_PREPARATION_FAILED",
+        "message": "OA 附件准备失败，未进入官网验真",
+        "retryable": True,
+    }
+    skill_result["oa_callback"] = {"status": "SENT", "business_accepted": True}
+    history = list(skill_result.get("oa_callback_history") or [])
+    history[-1] = {**history[-1], "business_accepted": True}
+    skill_result["oa_callback_history"] = history
+    repository = RecordingRepository(result.model_copy(update={"skill_result": skill_result}))
+    file_store = RecordingFileStore([])
+    scheduler = OaReviewRecoveryScheduler(
+        repository=repository,
+        callback_client=object(),
+        source_client=object(),
+        file_store=file_store,
+    )
+
+    scheduler.run_once()
+
+    assert source_queries == []
+    assert file_store.calls == 0
+    assert repository.saved == []
+
+
 def test_recovery_callback_preserves_submission_version():
     result = _result(ReviewStatus.PENDING_MANUAL_REVIEW).model_copy(
         update={

@@ -3146,6 +3146,8 @@ def _qc_tobacco_consistency_detail_from_result(review_result: ReviewResult) -> d
         },
         "normalized_fields": comparison,
         "source_evidence": source_evidence,
+        "oa_error": skill_result.get("oa_error"),
+        "rpa_verification": skill_result.get("rpa_verification"),
         "manual_review": {
             "status": review_result.manual_review.status.value,
             "decision": review_result.manual_review.action,
@@ -3174,6 +3176,8 @@ def _with_oa_callback_audit(
     skill_result = _skill_result_dict(review_result)
     return {
         **detail,
+        "oa_error": skill_result.get("oa_error"),
+        "rpa_verification": skill_result.get("rpa_verification"),
         "oa_callback": skill_result.get("oa_callback"),
         "oa_callback_history": list(skill_result.get("oa_callback_history") or []),
     }
@@ -3423,6 +3427,11 @@ def _review_summary_index_row_for_review(review_result: ReviewResult) -> dict[st
     elif document_type == "business_tobacco_consistency":
         projection = _tobacco_consistency_projection(review_result)
         row["supplier_name"] = projection.get("subject_name")
+        comparison = loads(projection.get("comparison_json") or "{}")
+        oa_error = dict(_skill_result_dict(review_result).get("oa_error") or {})
+        if oa_error.get("code") == "SOURCE_FILE_PREPARATION_FAILED":
+            comparison["consistency_skipped"] = True
+        row["normalized_fields"] = comparison
     elif document_type == "product_report":
         projection = _product_report_projection(review_result)
         row.update({

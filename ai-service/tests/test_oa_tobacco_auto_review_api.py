@@ -33,6 +33,7 @@ from app.models import (
     RuleResult,
 )
 from app.services.tobacco_license_files import (
+    TobaccoLicenseFileStoreError,
     TobaccoLicenseStoredDocument,
     TobaccoLicenseStoredFile,
 )
@@ -696,6 +697,15 @@ class StoredDocumentsFileStore:
         return self.documents
 
 
+class FailingSourceFileStore:
+    def store_source_files(self, source_files):
+        raise TobaccoLicenseFileStoreError(
+            "TOBACCO_LICENSE_FILE_NOT_FOUND",
+            "本地 NAS 未找到 OA 附件文件",
+            source_path="/data/oaec/internal/path/license.zip",
+        )
+
+
 class ChildReviewService:
     def review(self, review_input, use_case_name=None):
         fields = _business_fields() if use_case_name == "business_license" else _tobacco_fields()
@@ -996,6 +1006,63 @@ def test_oa_auto_review_executes_current_project_review_chain(monkeypatch, tmp_p
         "actual_source": "tobacco_license"
     }
     assert repository.saved[-1].task_id == "tc-oa-123-584412"
+
+
+def test_oa_auto_review_preserves_safe_source_file_failure_reason(monkeypatch):
+    source_files = [
+        _source("business_license", 1001),
+        _source("tobacco_license", 1002),
+    ]
+    repository = NewResultRepository()
+    monkeypatch.setattr(
+        "app.services.oa_tobacco_auto_review.fetch_tobacco_license_source_files_by_request",
+        lambda *args, **kwargs: source_files,
+    )
+
+    response = create_oa_auto_review(
+        OaAutoReviewRequest(
+            requestid=584412,
+            store_code="00001",
+            workflow_id=123,
+        ),
+        _oa_client={"client": "oa"},
+        sql_client=object(),
+        file_store=FailingSourceFileStore(),
+        repository=repository,
+        document_review_service=MustNotRun(),
+    )
+
+    error = response["data"]["error"]
+    assert error == {
+        "code": "SOURCE_FILE_PREPARATION_FAILED",
+        "message": "OA 附件准备失败，未进入官网验真",
+        "retryable": True,
+        "details": {
+            "source_error_code": "TOBACCO_LICENSE_FILE_NOT_FOUND",
+            "reason": "本地 NAS 未找到 OA 附件文件",
+        },
+    }
+    persisted_error = repository.saved[-1].skill_result["oa_error"]
+    assert persisted_error == error
+    assert "/data/oaec/internal/path/license.zip" not in str(persisted_error)
+
+    from app.api.wecom_frontend import _frontend_tobacco_report
+    from app.repositories.review_result_repository import (
+        _qc_tobacco_consistency_detail_from_result,
+        _review_summary_index_row_for_review,
+    )
+
+    detail = _qc_tobacco_consistency_detail_from_result(repository.saved[-1])
+    report = _frontend_tobacco_report(detail, detail=True)
+    assert report["oa_error"] == error
+    assert report["type_match"] == "未执行"
+    assert report["validity_status"] == "未执行"
+
+    summary = _review_summary_index_row_for_review(repository.saved[-1])
+    summary_report = _frontend_tobacco_report(summary)
+    assert summary["normalized_fields"]["consistency_skipped"] is True
+    assert summary_report["type_match"] == "未执行"
+    assert summary_report["validity_status"] == "未执行"
 
 
 def test_oa_auto_review_uses_oa_store_in_store_mode(
@@ -2248,6 +2315,8 @@ def test_rpa_precedes_business_ocr_and_short_circuits_review(
         assert payload["error"]["code"] == "RPA_VERIFICATION_FAILED"
         assert "reject_reasons" not in payload
     report = _frontend_tobacco_report(_qc_tobacco_consistency_detail_from_result(result), detail=True)
+    expected_rpa_status = "ERROR" if rpa_status == "RUNNING" else rpa_status
+    assert report["rpa_verification"]["status"] == expected_rpa_status
     for field in ("name_match", "address_match", "person_match", "type_match", "validity_status"):
         assert report[field] == "未执行"
         if entrypoint == "console":

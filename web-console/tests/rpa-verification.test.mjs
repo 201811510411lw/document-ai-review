@@ -6,6 +6,7 @@ import path from 'node:path'
 import {
   resolveRpaAction,
   resolveRpaCertificateNo,
+  resolveRpaPrecheckFailure,
 } from '../src/features/tobacco/rpaVerification.js'
 
 
@@ -64,6 +65,29 @@ assert.deepEqual(
   }),
   { visible: false, enabled: false, reason: '' },
 )
+assert.equal(
+  resolveRpaPrecheckFailure({
+    oa_error: {
+      code: 'SOURCE_FILE_PREPARATION_FAILED',
+      message: 'OA 附件准备失败，未进入官网验真',
+    },
+  }),
+  'OA 附件准备失败，未进入官网验真',
+)
+assert.equal(
+  resolveRpaPrecheckFailure({
+    oa_error: { code: 'SOURCE_FILE_PREPARATION_FAILED' },
+    rpa_verification: { status: 'AUTHENTIC' },
+  }),
+  '',
+)
+assert.equal(
+  resolveRpaPrecheckFailure(
+    { oa_error: { code: 'SOURCE_FILE_PREPARATION_FAILED' } },
+    { status: 'AUTHENTIC' },
+  ),
+  '',
+)
 assert.deepEqual(
   resolveRpaAction({
     capability: { enabled: true },
@@ -75,6 +99,10 @@ assert.deepEqual(
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const apiSource = readFileSync(path.join(repoRoot, 'web-console/src/api/index.js'), 'utf8')
+const rpaSource = readFileSync(
+  path.join(repoRoot, 'web-console/src/features/tobacco/rpaVerification.js'),
+  'utf8',
+)
 const detailSource = readFileSync(
   path.join(repoRoot, 'web-console/src/views/TobaccoReportDetail.vue'),
   'utf8',
@@ -109,6 +137,16 @@ assert.match(
   detailSource,
   /rpaStatus === 'ERROR'[\s\S]*验真未完成或执行异常/,
   'Tobacco report detail should describe missing results as an execution error',
+)
+assert.match(
+  detailSource,
+  /v-else-if="rpaPrecheckFailure"[\s\S]*\{\{ rpaPrecheckFailure \}\}/,
+  'Tobacco report detail should explain that source preparation blocked RPA',
+)
+assert.match(
+  rpaSource,
+  /SOURCE_FILE_PREPARATION_FAILED[\s\S]*OA 附件准备失败，未进入官网验真/,
+  'RPA precheck failure should use an explicit source preparation message',
 )
 assert.match(
   detailSource,

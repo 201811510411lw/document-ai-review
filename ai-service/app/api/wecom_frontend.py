@@ -920,7 +920,8 @@ def _frontend_review_record(
 
 def _frontend_tobacco_report(row: dict[str, Any], *, detail: bool = False) -> dict[str, Any]:
     comparison = dict(row.get("comparison") or row.get("normalized_fields") or {})
-    consistency_skipped = bool(comparison.get("consistency_skipped"))
+    oa_error = dict(row.get("oa_error") or {})
+    source_precheck_failed = oa_error.get("code") == "SOURCE_FILE_PREPARATION_FAILED"
     business = dict(row.get("business_license_fields") or comparison.get("business_license") or {})
     franchisee_business = dict(comparison.get("franchisee_business_license") or {})
     tobacco = dict(row.get("tobacco_license_fields") or comparison.get("tobacco_license") or {})
@@ -928,6 +929,18 @@ def _frontend_tobacco_report(row: dict[str, Any], *, detail: bool = False) -> di
         with_tobacco_consistency_suggestion(rule)
         for rule in (row.get("rule_results") or [])
     ]
+    failed_without_evidence = (
+        row.get("review_status") == "FAILED"
+        and not comparison
+        and not business
+        and not tobacco
+        and not rules
+    )
+    consistency_skipped = (
+        bool(comparison.get("consistency_skipped"))
+        or source_precheck_failed
+        or failed_without_evidence
+    )
     source_evidence = dict(row.get("source_evidence") or {})
     source = dict(source_evidence.get("source") or {})
     oa = dict(row.get("oa") or source.get("oa") or {})
@@ -1002,6 +1015,8 @@ def _frontend_tobacco_report(row: dict[str, Any], *, detail: bool = False) -> di
         "manual_review_decision": manual_decision or None,
         "risk_level": row.get("risk_level"),
         "oa": oa if detail and oa else None,
+        "oa_error": oa_error if detail and oa_error else None,
+        "rpa_verification": row.get("rpa_verification") if detail else None,
         "oa_callback": row.get("oa_callback") if detail else None,
         "oa_callback_history": row.get("oa_callback_history") if detail else None,
     }

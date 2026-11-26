@@ -69,6 +69,9 @@
               <div v-else-if="rpaStatus === 'IN_PROGRESS'" class="rpa-status rpa-pending">
                 <van-loading size="14" /> 验真实时结果查询中…
               </div>
+              <div v-else-if="rpaPrecheckFailure" class="rpa-status rpa-warn">
+                <van-icon name="warning-o" /> {{ rpaPrecheckFailure }}
+              </div>
               <div v-else-if="rpaCapability && !rpaCapability.enabled" class="rpa-status rpa-idle">
                 <van-icon name="info-o" /> {{ rpaCapability.disabled_reason || 'RPA 验真功能未启用' }}
               </div>
@@ -353,7 +356,7 @@ import {
   formatAuditJson,
   manualActionConfig,
 } from '@/features/tobacco/oaCallbackAudit.js'
-import { resolveRpaCertificateNo } from '@/features/tobacco/rpaVerification'
+import { resolveRpaCertificateNo, resolveRpaPrecheckFailure } from '@/features/tobacco/rpaVerification'
 
 const router = useRouter()
 const route = useRoute()
@@ -422,6 +425,9 @@ const orderedRules = computed(() => {
 })
 const failedRules = computed(() => orderedRules.value.filter((rule) => !rule.passed))
 const fieldFailedRules = computed(() => failedRules.value.filter((rule) => rule.rule_code !== 'TOBACCO_LICENSE_RPA_VERIFICATION'))
+const rpaPrecheckFailure = computed(() => (
+  resolveRpaPrecheckFailure(report.value, rpaVerification.value)
+))
 
 const rpaIssueMessage = computed(() => {
   if (rpaStatus.value === 'NOT_FOUND') return '官网未查询到该许可证号，可能是编码识别错误，也可能是官网尚未更新。'
@@ -433,6 +439,13 @@ const rpaIssueMessage = computed(() => {
 
 const keyIssues = computed(() => {
   const issues = []
+  if (rpaPrecheckFailure.value) {
+    issues.push({
+      key: 'rpa-precheck',
+      title: '官网验真：未执行',
+      message: rpaPrecheckFailure.value,
+    })
+  }
   if (['NOT_FOUND', 'SUSPECTED', 'FAILED', 'ERROR'].includes(rpaStatus.value)) {
     issues.push({ key: 'rpa', title: `官网验真：${rpaStatusLabel.value}`, message: rpaIssueMessage.value })
   }
@@ -448,6 +461,7 @@ const keyIssues = computed(() => {
 })
 
 const actionHint = computed(() => {
+  if (rpaPrecheckFailure.value) return '请先修复 OA 附件来源或 NAS 挂载，再使用新提交重新审核。'
   if (rpaStatus.value === 'NOT_FOUND') return '建议先核对许可证号识别是否正确，必要时修正编码后重新验真。'
   if (['SUSPECTED', 'FAILED'].includes(rpaStatus.value)) return '官网信息与上传证照不一致，建议核对原件后人工处理。'
   if (rpaStatus.value === 'ERROR') return '验真技术未完成，不代表证照为假；可重试或人工判断。'
@@ -487,6 +501,7 @@ const rpaVerifiedAt = computed(() => {
 const rpaScreenshotUrl = computed(() => rpaVerification.value?.screenshot_url || report.value?.rpa_verification?.screenshot_url)
 const rpaError = computed(() => rpaVerification.value?.error_message || report.value?.rpa_verification?.error_message)
 const rpaStatusLabel = computed(() => {
+  if (rpaPrecheckFailure.value) return '未进入验真'
   if (!rpaStatus.value && rpaCapability.value && !rpaCapability.value.enabled) return '未启用'
   return rpaVerification.value?.result_label || report.value?.rpa_verification?.result_label || '未验真'
 })

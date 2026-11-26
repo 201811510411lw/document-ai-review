@@ -37,6 +37,8 @@ def test_historical_rpa_error_list_matches_detail_and_preserves_store_code(monke
     report = response["records"][0]
     assert report["overall_result"] == detail["overall_result"] == "异常"
     assert report["store_code"] == detail["store_code"] == "X000001"
+    assert report["type_match"] == detail["type_match"] == "未执行"
+    assert report["validity_status"] == detail["validity_status"] == "未执行"
     assert response["stats"] == {"total": 1, "passed": 0, "failed": 0, "pending": 1}
 
 
@@ -165,6 +167,32 @@ def test_tobacco_report_detail_exposes_callback_audit():
 
     assert report["oa_callback"] == history[0]
     assert report["oa_callback_history"] == history
+
+
+def test_tobacco_report_detail_exposes_oa_error_and_rpa_result():
+    oa_error = {
+        "code": "SOURCE_FILE_PREPARATION_FAILED",
+        "message": "OA 附件准备失败，未进入官网验真",
+        "retryable": True,
+    }
+    rpa_verification = {"status": "ERROR", "error_message": "验真服务超时"}
+
+    report = wecom_frontend._frontend_tobacco_report(
+        {
+            "task_id": "tc-oa-source-error",
+            "review_status": "FAILED",
+            "risk_level": "HIGH",
+            "needs_manual_review": True,
+            "oa_error": oa_error,
+            "rpa_verification": rpa_verification,
+        },
+        detail=True,
+    )
+
+    assert report["oa_error"] == oa_error
+    assert report["rpa_verification"] == rpa_verification
+    assert report["type_match"] == "未执行"
+    assert report["validity_status"] == "未执行"
 
 
 def test_tobacco_report_detail_exposes_backend_rule_suggestion():

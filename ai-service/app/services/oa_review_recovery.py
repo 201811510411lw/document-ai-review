@@ -118,6 +118,9 @@ class OaReviewRecoveryScheduler:
             ):
                 continue
             skill_result = dict(result.skill_result or {})
+            oa_error = dict(skill_result.get("oa_error") or {})
+            if oa_error.get("code") == "SOURCE_FILE_PREPARATION_FAILED":
+                continue
             claim = dict(skill_result.get("oa_claim") or {})
             source = dict((skill_result.get("source_evidence") or {}).get("source") or {})
             oa_snapshot = dict(source.get("oa") or {})
