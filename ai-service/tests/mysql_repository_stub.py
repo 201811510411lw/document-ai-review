@@ -7,6 +7,12 @@ class StubMySQLCursor:
     def execute(self, sql, params=None):
         compact = " ".join(sql.split()).lower()
         params = params or ()
+        placeholder_count = sql.count("%s")
+        statement = " ".join(compact.split()[:3])
+        assert placeholder_count == len(params), (
+            f"{statement}: SQL placeholder count {placeholder_count} does not match "
+            f"parameter count {len(params)}"
+        )
         self.storage["executed_sql"].append(sql)
         self.rowcount = 0
         if compact.startswith("create table"):
