@@ -51,7 +51,7 @@ Shell 环境变量可覆盖 YAML；dotenv 文件只加载 Secret 白名单。精
 
 ## OA 烟草证来源
 
-OA 自动审核和烟草证来源文件接口直接查询 `ecology` MySQL 中的 `formtable_main_111`、`workflow_requestbase`、`workflow_requestlog`、`docdetail`、`docimagefile`、`imagefile` 六张源表，不再等待 StarRocks ODS 同步。`workflow_requestlog` 用于识别申请人本次提交，其他表用于定位流程和附件。应用从允许的 NAS 根目录准备附件，并将文件复制或安全解压到受控数据目录。路径必须位于允许目录内；加密附件、损坏压缩包、缺失文件和越界路径都会产生明确错误。
+OA 自动审核和烟草证来源文件接口直接查询 `ecology` MySQL 中的 `formtable_main_283`、`workflow_requestbase`、`workflow_requestlog`、`docdetail`、`docimagefile`、`imagefile` 六张源表，不再等待 StarRocks ODS 同步。`workflow_requestlog` 用于识别申请人本次提交，其他表用于定位流程和附件。应用从允许的 NAS 根目录准备附件，并将文件复制或安全解压到受控数据目录。路径必须位于允许目录内；加密附件、损坏压缩包、缺失文件和越界路径都会产生明确错误。
 
 当 OA 数据库中的绝对路径前缀与容器挂载路径不一致时，通过 `oa_source_files.path_mappings` 显式转换。例如 UAT 可将 `/usr/weaver/datas` 映射到容器内的 `/data/oaec`，生产直接返回 `/data/...` 时不配置映射。服务按最长路径前缀匹配，转换后仍执行规范化和 `nas_root` 边界校验；路径映射不能用于放开 NAS 以外的文件访问。
 
