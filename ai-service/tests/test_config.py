@@ -45,6 +45,10 @@ oa_source_mysql:
   host: oa-mysql.example.test
   port: 3306
   database: ecology
+oa_source_files:
+  nas_root: /data
+  path_mappings:
+    /usr/weaver/datas: /data/oaec
 oa_auto_review:
   tobacco_license_qwen_ocr_model: qwen-oa-config
   callback_url: http://oa.example.test/api/bicallback/result
@@ -80,6 +84,10 @@ wecom:
     assert os.environ["OA_SOURCE_MYSQL_HOST"] == "oa-mysql.example.test"
     assert os.environ["OA_SOURCE_MYSQL_PORT"] == "3306"
     assert os.environ["OA_SOURCE_MYSQL_DATABASE"] == "ecology"
+    assert os.environ["OA_NAS_ROOT"] == "/data"
+    assert os.environ["OA_NAS_PATH_MAPPINGS"] == (
+        '{"/usr/weaver/datas":"/data/oaec"}'
+    )
     assert os.environ["OA_AUTO_REVIEW_CALLBACK_URL"] == (
         "http://oa.example.test/api/bicallback/result"
     )

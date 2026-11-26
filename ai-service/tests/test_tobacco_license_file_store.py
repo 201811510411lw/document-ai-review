@@ -1,3 +1,4 @@
+import json
 import zipfile
 
 from app.integrations.starrocks.tobacco_license_sources import TobaccoLicenseSourceFile
@@ -122,6 +123,121 @@ def test_tobacco_license_file_store_rejects_path_outside_nas_root(tmp_path):
         assert error.code == "TOBACCO_LICENSE_FILE_PATH_OUTSIDE_NAS"
     else:
         raise AssertionError("path outside NAS root should be rejected")
+
+
+def test_tobacco_license_file_store_maps_oa_source_prefix_from_environment(
+    tmp_path,
+    monkeypatch,
+):
+    nas_root = tmp_path / "data"
+    mounted_oa_root = nas_root / "oaec"
+    source_file = mounted_oa_root / "202611" / "B" / "file.zip"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_bytes(b"zip-content")
+    monkeypatch.setenv("OA_NAS_ROOT", str(nas_root))
+    monkeypatch.setenv(
+        "OA_NAS_PATH_MAPPINGS",
+        json.dumps({"/usr/weaver/datas": str(mounted_oa_root)}),
+    )
+
+    store = TobaccoLicenseFileStore()
+
+    assert (
+        store.resolve_nas_path("/usr/weaver/datas/202611/B/file.zip")
+        == source_file
+    )
+
+
+def test_tobacco_license_file_store_keeps_existing_path_under_nas_root(tmp_path):
+    nas_root = tmp_path / "data"
+    source_file = nas_root / "oaec" / "202611" / "B" / "file.zip"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_bytes(b"zip-content")
+    store = TobaccoLicenseFileStore(
+        nas_root=nas_root,
+        nas_path_mappings={
+            "/usr/weaver/datas": nas_root / "oaec",
+        },
+    )
+
+    assert store.resolve_nas_path(str(source_file)) == source_file
+
+
+def test_tobacco_license_file_store_rejects_mapping_target_outside_nas_root(
+    tmp_path,
+):
+    try:
+        TobaccoLicenseFileStore(
+            nas_root=tmp_path / "data",
+            nas_path_mappings={
+                "/usr/weaver/datas": tmp_path / "other",
+            },
+        )
+    except ValueError as error:
+        assert "OA NAS path mapping target" in str(error)
+    else:
+        raise AssertionError("mapping target outside NAS root should be rejected")
+
+
+def test_tobacco_license_file_store_does_not_match_similar_source_prefix(tmp_path):
+    nas_root = tmp_path / "data"
+    store = TobaccoLicenseFileStore(
+        nas_root=nas_root,
+        nas_path_mappings={
+            "/usr/weaver/datas": nas_root / "oaec",
+        },
+    )
+
+    try:
+        store.resolve_nas_path("/usr/weaver/datas-backup/202611/B/file.zip")
+    except TobaccoLicenseFileStoreError as error:
+        assert error.code == "TOBACCO_LICENSE_FILE_PATH_OUTSIDE_NAS"
+    else:
+        raise AssertionError("similar source prefix should not be mapped")
+
+
+def test_tobacco_license_file_store_uses_longest_matching_source_prefix(tmp_path):
+    nas_root = tmp_path / "data"
+    source_file = nas_root / "oaec" / "202611" / "B" / "file.zip"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_bytes(b"zip-content")
+    store = TobaccoLicenseFileStore(
+        nas_root=nas_root,
+        nas_path_mappings={
+            "/usr/weaver": nas_root / "generic",
+            "/usr/weaver/datas": nas_root / "oaec",
+        },
+    )
+
+    assert (
+        store.resolve_nas_path("/usr/weaver/datas/202611/B/file.zip")
+        == source_file
+    )
+
+
+def test_tobacco_license_file_store_rejects_mapped_symlink_outside_nas_root(
+    tmp_path,
+):
+    nas_root = tmp_path / "data"
+    mounted_oa_root = nas_root / "oaec"
+    outside_file = tmp_path / "other" / "file.zip"
+    outside_file.parent.mkdir(parents=True)
+    outside_file.write_bytes(b"zip-content")
+    mounted_oa_root.mkdir(parents=True)
+    (mounted_oa_root / "escaped.zip").symlink_to(outside_file)
+    store = TobaccoLicenseFileStore(
+        nas_root=nas_root,
+        nas_path_mappings={
+            "/usr/weaver/datas": mounted_oa_root,
+        },
+    )
+
+    try:
+        store.resolve_nas_path("/usr/weaver/datas/escaped.zip")
+    except TobaccoLicenseFileStoreError as error:
+        assert error.code == "TOBACCO_LICENSE_FILE_PATH_OUTSIDE_NAS"
+    else:
+        raise AssertionError("mapped symlink outside NAS root should be rejected")
 
 
 def test_tobacco_license_file_store_rejects_encrypted_attachment(tmp_path):

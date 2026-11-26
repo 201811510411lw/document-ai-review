@@ -72,6 +72,15 @@ oa_source_mysql:
   port: 3306
   database: ecology
 
+# OA 数据库保存的附件路径可能与容器内 NAS 挂载路径不同。映射结果仍必须位于 nas_root 下。
+# 生产若直接返回 /data/...，保持 path_mappings 为空即可。
+oa_source_files:
+  nas_root: /data
+  path_mappings: {}
+  # UAT 示例：
+  # path_mappings:
+  #   /usr/weaver/datas: /data/oaec
+
 # 烟草证一致性配置。字段值为 OA formtable_main_283 中三个“其他附件”控件的技术字段名。
 # daily_sync_enabled 当前仅完成配置映射，尚未被调度器消费；不能作为任务启停开关。
 # 未确认 OA 字段名时保持空字符串，避免基于不完整附件生成自动结论。

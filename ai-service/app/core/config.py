@@ -172,6 +172,8 @@ CONFIG_KEY_PATHS = {
     "OA_SOURCE_MYSQL_HOST": ("oa_source_mysql", "host"),
     "OA_SOURCE_MYSQL_PORT": ("oa_source_mysql", "port"),
     "OA_SOURCE_MYSQL_DATABASE": ("oa_source_mysql", "database"),
+    "OA_NAS_ROOT": ("oa_source_files", "nas_root"),
+    "OA_NAS_PATH_MAPPINGS": ("oa_source_files", "path_mappings"),
     "TOBACCO_CONSISTENCY_DAILY_SYNC_ENABLED": (
         "tobacco_consistency",
         "daily_sync_enabled",

@@ -1,8 +1,10 @@
+import json
 import mimetypes
 import os
 import re
 import shutil
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -17,6 +19,8 @@ DEFAULT_TOBACCO_LICENSE_DATA_DIR = Path(
     )
 )
 DEFAULT_NAS_ROOT = Path("/data")
+OA_NAS_ROOT_ENV_KEY = "OA_NAS_ROOT"
+OA_NAS_PATH_MAPPINGS_ENV_KEY = "OA_NAS_PATH_MAPPINGS"
 
 
 class TobaccoLicenseStoredFile(BaseModel):
@@ -51,10 +55,20 @@ class TobaccoLicenseFileStore:
         self,
         *,
         base_data_dir: Path | str = DEFAULT_TOBACCO_LICENSE_DATA_DIR,
-        nas_root: Path | str = DEFAULT_NAS_ROOT,
+        nas_root: Path | str | None = None,
+        nas_path_mappings: Mapping[Path | str, Path | str] | None = None,
     ) -> None:
         self.base_data_dir = Path(base_data_dir)
-        self.nas_root = Path(nas_root)
+        self.nas_root = Path(nas_root or _nas_root_from_environment())
+        configured_mappings = (
+            _nas_path_mappings_from_environment()
+            if nas_path_mappings is None
+            else nas_path_mappings
+        )
+        self.nas_path_mappings = _normalize_nas_path_mappings(
+            configured_mappings,
+            nas_root=self.nas_root,
+        )
 
     def store_source_files(
         self,
@@ -106,7 +120,9 @@ class TobaccoLicenseFileStore:
             )
 
         candidate = Path(text)
-        if not candidate.is_absolute():
+        if candidate.is_absolute():
+            candidate = self._map_nas_path(candidate)
+        else:
             candidate = self.nas_root / text.lstrip("/")
 
         root = self.nas_root.resolve(strict=False)
@@ -127,6 +143,16 @@ class TobaccoLicenseFileStore:
                 source_path=str(resolved),
             )
         return resolved
+
+    def _map_nas_path(self, candidate: Path) -> Path:
+        resolved_candidate = candidate.resolve(strict=False)
+        for source_prefix, target_prefix in self.nas_path_mappings:
+            try:
+                relative_path = resolved_candidate.relative_to(source_prefix)
+            except ValueError:
+                continue
+            return target_prefix / relative_path
+        return candidate
 
     def resolve_local_file(self, relative_path: str) -> Path:
         text = str(relative_path or "").strip()
@@ -226,6 +252,64 @@ class TobaccoLicenseFileStore:
         doc_part = _safe_path_part(str(source_file.docid or "unknown_doc"))
         image_part = _safe_path_part(str(source_file.imagefile_id or "unknown_image"))
         return self.base_data_dir / store_part / f"{request_part}_{doc_part}_{image_part}"
+
+
+def _nas_root_from_environment() -> Path:
+    configured = os.getenv(OA_NAS_ROOT_ENV_KEY, "").strip()
+    return Path(configured) if configured else DEFAULT_NAS_ROOT
+
+
+def _nas_path_mappings_from_environment() -> dict[str, str]:
+    configured = os.getenv(OA_NAS_PATH_MAPPINGS_ENV_KEY, "").strip()
+    if not configured:
+        return {}
+    try:
+        payload = json.loads(configured)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"{OA_NAS_PATH_MAPPINGS_ENV_KEY} must be a JSON object"
+        ) from error
+    if not isinstance(payload, dict) or not all(
+        isinstance(source, str)
+        and source.strip()
+        and isinstance(target, str)
+        and target.strip()
+        for source, target in payload.items()
+    ):
+        raise ValueError(
+            f"{OA_NAS_PATH_MAPPINGS_ENV_KEY} must map non-empty path strings"
+        )
+    return payload
+
+
+def _normalize_nas_path_mappings(
+    mappings: Mapping[Path | str, Path | str],
+    *,
+    nas_root: Path,
+) -> tuple[tuple[Path, Path], ...]:
+    resolved_root = nas_root.resolve(strict=False)
+    normalized: list[tuple[Path, Path]] = []
+    for source, target in mappings.items():
+        source_prefix = Path(source)
+        target_prefix = Path(target)
+        if not source_prefix.is_absolute() or not target_prefix.is_absolute():
+            raise ValueError("OA NAS path mapping prefixes must be absolute")
+        source_prefix = source_prefix.resolve(strict=False)
+        target_prefix = target_prefix.resolve(strict=False)
+        try:
+            target_prefix.relative_to(resolved_root)
+        except ValueError as error:
+            raise ValueError(
+                "OA NAS path mapping target must be inside the allowed NAS root"
+            ) from error
+        normalized.append((source_prefix, target_prefix))
+    return tuple(
+        sorted(
+            normalized,
+            key=lambda item: len(item[0].parts),
+            reverse=True,
+        )
+    )
 
 
 def _is_encrypted(source_file: TobaccoLicenseSourceFile) -> bool:

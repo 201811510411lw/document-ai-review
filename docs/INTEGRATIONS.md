@@ -23,6 +23,7 @@
 | SRM / StarRocks 来源 | `starrocks.host/port/database`，对应 `STARROCKS_HOST/PORT/DATABASE` | `STARROCKS_USER`、`STARROCKS_PASSWORD` |
 | Review Result MySQL | `review_result_mysql.host/port/database`，对应 `REVIEW_RESULT_MYSQL_HOST/PORT/DATABASE` | `REVIEW_RESULT_MYSQL_USER`、`REVIEW_RESULT_MYSQL_PASSWORD` |
 | OA ecology 源库 | `oa_source_mysql.host/port/database`，对应 `OA_SOURCE_MYSQL_HOST/PORT/DATABASE`；数据库为 `ecology` | `OA_SOURCE_MYSQL_USER`、`OA_SOURCE_MYSQL_PASSWORD`，应使用只读账号 |
+| OA 附件 NAS | `oa_source_files.nas_root/path_mappings`，对应 `OA_NAS_ROOT` 和 JSON 对象 `OA_NAS_PATH_MAPPINGS`；路径映射结果必须位于允许根目录内 | 无 |
 | OA 自动审核 | `TOBACCO_CONSISTENCY_OA_BUSINESS_LICENSE_FIELD` 等 `tobacco_consistency.oa_*` 配置来源字段；`OA_AUTO_REVIEW_CALLBACK_URL` / `oa_auto_review.callback_url` 配置结果接收地址 | `OA_AUTO_REVIEW_TOKEN` 用于触发和轮询的 `X-OA-Token`；可选的 `OA_AUTO_REVIEW_CALLBACK_TOKEN` 仅在接收端启用鉴权时用于结果回调，且不得与入站 token 复用 |
 | 企业微信 | `wecom.corp_id/agent_id/notification_base_url` 及角色配置，对应 `WECOM_CORP_ID`、`WECOM_AGENT_ID` 等 | `WECOM_SECRET`；通知 worker 另用 `WECOM_WORKER_TOKEN` |
 | OCR / LLM | provider、模型、超时等；例如 `BUSINESS_LICENSE_VISION_PROVIDER`、`ALIYUN_OCR_API_URL`、`OPENAI_BASE_URL` | `ALIYUN_OCR_APPCODE`、`OPENAI_API_KEY` |
@@ -51,6 +52,8 @@ Shell 环境变量可覆盖 YAML；dotenv 文件只加载 Secret 白名单。精
 ## OA 烟草证来源
 
 OA 自动审核和烟草证来源文件接口直接查询 `ecology` MySQL 中的 `formtable_main_111`、`workflow_requestbase`、`workflow_requestlog`、`docdetail`、`docimagefile`、`imagefile` 六张源表，不再等待 StarRocks ODS 同步。`workflow_requestlog` 用于识别申请人本次提交，其他表用于定位流程和附件。应用从允许的 NAS 根目录准备附件，并将文件复制或安全解压到受控数据目录。路径必须位于允许目录内；加密附件、损坏压缩包、缺失文件和越界路径都会产生明确错误。
+
+当 OA 数据库中的绝对路径前缀与容器挂载路径不一致时，通过 `oa_source_files.path_mappings` 显式转换。例如 UAT 可将 `/usr/weaver/datas` 映射到容器内的 `/data/oaec`，生产直接返回 `/data/...` 时不配置映射。服务按最长路径前缀匹配，转换后仍执行规范化和 `nas_root` 边界校验；路径映射不能用于放开 NAS 以外的文件访问。
 
 证照字段必须来自附件识别结果或人工确认，不能使用 OA 门店名称补造主体字段。
 OA 自动审核按调用方显式提供的正整数 `workflow_id` 和精确 `requestid` 获取 OA MySQL/NAS 附件，并自动从提交日志区分首次提交、重提和网络重试；当前“烟草商品建档申请”流程传 `614`，
