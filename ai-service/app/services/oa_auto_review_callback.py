@@ -115,10 +115,12 @@ class HttpOaAutoReviewCallbackClient:
                     _elapsed_milliseconds(started_at),
                 )
             else:
+                response_body = _response_body(response)
                 last_delivery = _delivery_from_response(
                     target=self._callback_target,
                     attempt=attempt,
                     response=response,
+                    body=response_body,
                 )
                 if 200 <= response.status_code < 300:
                     if last_delivery.business_accepted is False:
@@ -133,8 +135,12 @@ class HttpOaAutoReviewCallbackClient:
                             response.status_code,
                             _elapsed_milliseconds(started_at),
                         )
+                        rejection_code = _known_business_rejection_code(
+                            response_body
+                        )
                         raise OaAutoReviewCallbackError(
-                            "OA callback business response rejected payload",
+                            "OA callback business response rejected payload"
+                            + (f": {rejection_code}" if rejection_code else ""),
                             delivery=last_delivery,
                         )
                     logger.info(
@@ -211,24 +217,28 @@ def _delivery_from_response(
     target: str,
     attempt: int,
     response: httpx.Response,
+    body: Any,
 ) -> OaAutoReviewCallbackDelivery:
-    body = _safe_response_body(response)
     return OaAutoReviewCallbackDelivery(
         target=target,
         attempt_count=attempt,
         http_status=response.status_code,
-        response_body=body,
+        response_body=_safe_response_body(body),
         business_accepted=_business_accepted(body),
     )
 
 
-def _safe_response_body(response: httpx.Response) -> Any:
+def _response_body(response: httpx.Response) -> Any:
     if not response.content:
         return None
     try:
-        body = _redact_sensitive_values(response.json())
+        return response.json()
     except ValueError:
-        body = response.text
+        return response.text
+
+
+def _safe_response_body(body: Any) -> Any:
+    body = _redact_sensitive_values(body)
     serialized = (
         body
         if isinstance(body, str)
@@ -264,13 +274,24 @@ def _redact_sensitive_values(value: Any) -> Any:
     return value
 
 
+def _known_business_rejection_code(body: Any) -> str | None:
+    if not isinstance(body, dict):
+        return None
+    code = body.get("code")
+    if isinstance(code, str) and code.strip().upper() == "NO_PERMISSION":
+        return "NO_PERMISSION"
+    return None
+
+
 def _business_accepted(body: Any) -> bool | None:
     if not isinstance(body, dict):
         return None
+    if _known_business_rejection_code(body) is not None:
+        return False
+    code = body.get("code")
     success = body.get("success")
     if isinstance(success, bool):
         return success
-    code = body.get("code")
     if code is not None:
         normalized_code = str(code).strip().lower()
         if normalized_code in {"0", "200", "success", "ok"}:

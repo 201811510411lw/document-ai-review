@@ -55,7 +55,15 @@ export function canRetryCallback(report) {
     && latest.business_accepted !== true
 }
 
+function isOaPermissionDenied(record) {
+  return String(record?.response_body?.code || '').trim().toUpperCase() === 'NO_PERMISSION'
+    || record?.error === 'OA callback business response rejected payload: NO_PERMISSION'
+}
+
 export function callbackStatusMeta(record) {
+  if (isOaPermissionDenied(record)) {
+    return { label: 'OA 权限不足', type: 'danger' }
+  }
   if (record?.status === 'FAILED' || record?.business_accepted === false) {
     return { label: '发送失败', type: 'danger' }
   }
@@ -98,6 +106,9 @@ export function formatAuditJson(value) {
 export function callbackSuccessMessage(baseMessage, callback) {
   if (!callback) {
     return `${baseMessage}，本地已保存，OA 回传状态未知`
+  }
+  if (isOaPermissionDenied(callback)) {
+    return `${baseMessage}，本地已保存，但 OA 回传失败（NO_PERMISSION），请检查 OA 接口账号及当前节点的操作权限`
   }
   if (callback.status === 'PENDING') {
     return `${baseMessage}，本地已保存，OA 回传处理中`

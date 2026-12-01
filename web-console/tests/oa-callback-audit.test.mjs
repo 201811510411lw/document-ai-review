@@ -39,6 +39,25 @@ assert.match(callbackSuccessMessage('已要求补件'), /本地已保存.*状态
 assert.match(callbackSuccessMessage('已要求补件', { status: 'PENDING' }), /回传处理中/)
 assert.match(callbackSuccessMessage('已驳回', { status: 'FAILED' }), /本地已保存.*回传失败/)
 
+// Older deliveries can contain an explicit OA denial despite being recorded as SENT.
+for (const status of ['SENT', 'FAILED']) {
+  const permissionDenied = {
+    status,
+    business_accepted: status === 'FAILED' ? false : null,
+    response_body: { code: 'NO_PERMISSION', errMsg: {} },
+  }
+  assert.deepEqual(callbackStatusMeta(permissionDenied), { label: 'OA 权限不足', type: 'danger' })
+  assert.match(callbackSuccessMessage('已驳回', permissionDenied), /本地已保存.*OA 回传失败.*NO_PERMISSION.*当前节点/)
+}
+const longDenial = {
+  status: 'FAILED',
+  business_accepted: false,
+  error: 'OA callback business response rejected payload: NO_PERMISSION',
+  response_body: '{"code":"NO_PERMISSION","errMsg":"truncated...',
+}
+assert.equal(callbackStatusMeta(longDenial).label, 'OA 权限不足')
+assert.match(callbackSuccessMessage('已驳回', longDenial), /NO_PERMISSION/)
+
 const manualReport = {
   processing_status: 'failed',
   manual_review: { status: 'COMPLETED', decision: 'rejected' },

@@ -59,17 +59,25 @@ assert.equal(refreshCount, 0)
 assert.equal(form.comment.value, ' 测试驳回 ')
 
 pending = form.beforeClose('confirm')
-finishSubmit.resolve({ oa_callback: { status: 'FAILED' } })
+const oaDenial = {
+  status: 'FAILED',
+  http_status: 200,
+  business_accepted: false,
+  response_body: { code: 'NO_PERMISSION', errMsg: {}, reqFailMsg: {} },
+}
+finishSubmit.resolve({ oa_callback: oaDenial })
 assert.equal(await pending, true)
 assert.equal(saved.length, 1)
 assert.equal(saved[0].decision, 'REJECT')
 assert.equal(refreshCount, 1)
 assert.match(form.notice.value, /已驳回.*本地已保存.*OA 回传失败/)
+assert.deepEqual(form.callbackResult.value, oaDenial)
 assert.equal(form.loading.value, false)
 
 form.open('REQUEST_MORE_INFO')
 assert.equal(form.error.value, '')
 assert.equal(form.notice.value, '')
+assert.equal(form.callbackResult.value, null)
 assert.equal(form.comment.value, '')
 assert.equal(form.checksComplete.value, false)
 form.toggleAll(true)
@@ -85,11 +93,18 @@ assert.match(form.error.value, /处理结果尚未确认.*刷新报告/)
 
 failRefresh = true
 pending = form.beforeClose('confirm')
-finishSubmit.resolve({ oa_callback: { status: 'SENT', business_accepted: true } })
+const oaAccepted = {
+  status: 'SENT',
+  business_accepted: true,
+  http_status: 200,
+  response_body: { code: 'SUCCESS' },
+}
+finishSubmit.resolve({ oa_callback: oaAccepted })
 assert.equal(await pending, true, '已保存的处置不能因详情刷新失败被误报为提交失败')
 assert.equal(saved.length, 2)
 assert.match(form.notice.value, /已人工通过.*OA 已接受.*报告刷新失败/)
 assert.equal(form.error.value, '')
+assert.deepEqual(form.callbackResult.value, oaAccepted, 'OA 响应必须独立保留，不受报告刷新失败影响')
 assert.equal(await form.beforeClose('cancel'), true)
 
 console.log('tobacco manual review tests passed')

@@ -15,6 +15,7 @@ export function useTobaccoManualReview({ submit, onSaved, refresh }) {
   const checks = ref({})
   const error = ref('')
   const notice = ref('')
+  const callbackResult = ref(null)
   const config = computed(() => manualActionConfig(decision.value))
   const checksComplete = computed(() => reviewCheckItems.every((item) => checks.value[item.key]))
   const checksPartial = computed(() => !checksComplete.value && reviewCheckItems.some((item) => checks.value[item.key]))
@@ -31,6 +32,7 @@ export function useTobaccoManualReview({ submit, onSaved, refresh }) {
     toggleAll(false)
     error.value = ''
     notice.value = ''
+    callbackResult.value = null
     visible.value = true
   }
 
@@ -57,6 +59,7 @@ export function useTobaccoManualReview({ submit, onSaved, refresh }) {
           : cause.message || '人工复核提交失败，请重试'
         return false
       }
+      callbackResult.value = response.oa_callback || null
       onSaved(response, decision.value)
       notice.value = callbackSuccessMessage(config.value.success, response.oa_callback)
       try {
@@ -70,5 +73,5 @@ export function useTobaccoManualReview({ submit, onSaved, refresh }) {
     }
   }
 
-  return { visible, loading, decision, comment, checks, error, notice, config, checksComplete, checksPartial, toggleAll, open, beforeClose }
+  return { visible, loading, decision, comment, checks, error, notice, callbackResult, config, checksComplete, checksPartial, toggleAll, open, beforeClose }
 }

@@ -43,6 +43,7 @@ from app.services.tobacco_license_files import (
     TobaccoLicenseStoredFile,
 )
 from app.services.oa_auto_review_callback import (
+    HttpOaAutoReviewCallbackClient,
     OaAutoReviewCallbackDelivery,
     OaAutoReviewCallbackPayload,
 )
@@ -1956,6 +1957,92 @@ def test_manual_review_is_persisted_through_repository():
     assert repository.call["reviewer_id"] == "wx-reviewer"
     assert response["payload"]["manual_review"]["action"] == "approved"
     assert callback_client.payloads == []
+
+
+@pytest.mark.parametrize(
+    "decision,action,callback_decision",
+    [("APPROVE", "approved", "pass"), ("REJECT", "rejected", "reject")],
+)
+@pytest.mark.parametrize("oa_code,callback_status,accepted", [
+    ("NO_PERMISSION", "FAILED", False),
+    ("SUCCESS", "SENT", True),
+])
+def test_manual_review_preserves_decision_and_exposes_oa_response(
+    monkeypatch, decision, action, callback_decision, oa_code, callback_status, accepted
+):
+    class Repository:
+        def __init__(self):
+            self.result = _result().model_copy(update={
+                "skill_result": {
+                    "oa_claim": {
+                        "workflow_id": 614,
+                        "requestid": 584412,
+                        "store_code": "0001",
+                    },
+                },
+            })
+
+        def manual_review_qc_review(self, **kwargs):
+            self.result = self.result.model_copy(update={
+                "status": ReviewStatus.MANUAL_REVIEWED,
+                "needs_manual_review": False,
+                "manual_review": ManualReview(
+                    status=ManualReviewStatus.COMPLETED,
+                    action=kwargs["decision"],
+                    comment=kwargs["comment"],
+                    reviewer=kwargs["reviewer_id"],
+                    operator_user_id=kwargs["reviewer_id"],
+                    operator_name=kwargs["reviewer_username"],
+                ),
+            })
+            return {"task_id": kwargs["task_id"], "manual_review_decision": kwargs["decision"]}
+
+        def get_by_task_id(self, task_id):
+            assert task_id == self.result.task_id
+            return self.result
+
+        def save(self, result):
+            self.result = result
+
+    callback_url = "https://oa.example.test/api/bicallback/result"
+    oa_body = {
+        "code": oa_code,
+        "errMsg": {"token": "private-token"},
+        "reqFailMsg": {"msgInfo": {}, "otherParams": {}, "keyParameters": {}},
+    }
+    captured_payloads = []
+
+    def post(url, **kwargs):
+        assert url == callback_url
+        captured_payloads.append(kwargs["json"])
+        return httpx.Response(200, json=oa_body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("app.services.oa_auto_review_callback.httpx.post", post)
+    repository = Repository()
+    response = manual_review_consistency_result(
+        repository.result.task_id,
+        TobaccoManualReviewRequest(decision=decision, comment="已人工核对"),
+        _current_user={"username": "wx-reviewer", "display_name": "企微审核员"},
+        repository=repository,
+        callback_client=HttpOaAutoReviewCallbackClient(callback_url, sleep=lambda _: None),
+    )
+
+    assert repository.result.manual_review.action == action
+    assert response["payload"]["manual_review"]["action"] == action
+    assert captured_payloads[0]["result"]["data"]["decision"] == callback_decision
+    callback = response["oa_callback"]
+    assert callback["status"] == callback_status
+    assert callback["http_status"] == 200
+    assert callback["business_accepted"] is accepted
+    if oa_code == "NO_PERMISSION":
+        assert callback["error"] == "OA callback business response rejected payload: NO_PERMISSION"
+    else:
+        assert callback["error"] is None
+    assert callback["response_body"] == {
+        **oa_body,
+        "errMsg": {"token": "[REDACTED]"},
+    }
+    assert repository.result.skill_result["oa_callback_history"][-1] == callback
 
 
 def test_manual_review_callback_carries_operator_identity():

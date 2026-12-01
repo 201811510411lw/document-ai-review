@@ -5,7 +5,18 @@
     <van-empty v-else-if="!report" image-size="72" description="未找到该核对报告" />
 
     <main v-else class="detail-shell" :class="{ 'has-manual-bar': canManualReview }">
-      <p v-if="manualNotice" ref="manualNoticeElement" class="manual-notice" role="status">{{ manualNotice }}</p>
+      <section v-if="manualNotice" ref="manualNoticeElement" class="manual-notice" role="status">
+        <p>{{ manualNotice }}</p>
+        <template v-if="manualCallbackResult">
+          <div class="manual-notice__status">
+            <strong>本次 OA 返回结果</strong>
+            <van-tag :type="callbackStatusMeta(manualCallbackResult).type" plain>{{ callbackStatusMeta(manualCallbackResult).label }}</van-tag>
+            <span v-if="manualCallbackResult.http_status">HTTP {{ manualCallbackResult.http_status }}</span>
+          </div>
+          <pre v-if="manualCallbackResult.response_body != null">{{ formatAuditJson(manualCallbackResult.response_body) }}</pre>
+          <p v-else>{{ manualCallbackResult.error || 'OA 未返回响应正文' }}</p>
+        </template>
+      </section>
       <!-- ① 决策区：只给结论和下一步，动作统一放底部处置条 -->
       <section class="decision-summary" :class="resultMeta.tone">
         <div>
@@ -394,6 +405,7 @@ const {
   config: manualDialogConfig,
   error: manualError,
   notice: manualNotice,
+  callbackResult: manualCallbackResult,
   checksComplete,
   checksPartial,
   toggleAll: toggleAllChecks,
@@ -1014,6 +1026,9 @@ function ruleFieldDetail(rule) {
 .manual-dialog-error { color: #b44040; }
 .manual-dialog-status { color: #526979; }
 .manual-notice { margin: 0 0 16px; padding: 12px 14px; border: 1px solid #d4e3e9; border-radius: 6px; background: #f0f7fa; color: #24566b; font-size: 13px; line-height: 1.6; }
+.manual-notice p { margin: 0; }
+.manual-notice__status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.manual-notice pre { max-height: 240px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 4px; background: #fff; color: var(--tobacco-ink); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .oa-application-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; margin: 0; padding: 16px; border: 1px solid var(--tobacco-line); border-radius: 6px; background: var(--tobacco-surface); }
 .oa-application-fields div { min-width: 0; }
 .oa-application-fields dt { color: var(--tobacco-muted); font-size: 12px; }

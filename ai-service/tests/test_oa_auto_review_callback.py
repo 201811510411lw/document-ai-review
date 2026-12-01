@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.api.tobacco_license_consistency import (
     OaAutoReviewRequest,
+    _deliver_and_record_oa_callback,
     _run_oa_auto_review_and_callback,
     get_oa_auto_review_callback_client,
     submit_oa_auto_review,
@@ -580,6 +581,153 @@ def test_callback_client_rejects_explicit_business_failure_in_http_2xx(monkeypat
         "message": "OA node not found",
     }
     assert captured.value.delivery.business_accepted is False
+
+
+def test_callback_client_rejects_no_permission_without_echoing_response(monkeypatch):
+    callback_url = "https://oa.example.test/api/bicallback/result"
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(kwargs)
+        return httpx.Response(
+            200,
+            json={
+                "code": "NO_PERMISSION",
+                "errMsg": {"private_note": "sensitive-response-value"},
+                "reqFailMsg": {
+                    "msgInfo": {}, "otherParams": {}, "keyParameters": {}
+                },
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr("app.services.oa_auto_review_callback.httpx.post", post)
+    client = HttpOaAutoReviewCallbackClient(callback_url, sleep=lambda _: None)
+
+    with pytest.raises(OaAutoReviewCallbackError) as captured:
+        client.send(
+            OaAutoReviewCallbackPayload(
+                workflow_id=614,
+                requestid=2942518,
+                store_code="0001",
+                result={"code": 0, "message": "success", "data": {"decision": "reject"}},
+            )
+        )
+
+    assert len(calls) == 1
+    assert captured.value.delivery.http_status == 200
+    assert captured.value.delivery.business_accepted is False
+    assert "NO_PERMISSION" in str(captured.value)
+    assert "sensitive-response-value" not in str(captured.value)
+    assert "reqFailMsg" not in str(captured.value)
+
+
+def test_large_no_permission_response_records_failed_callback(monkeypatch):
+    callback_url = "https://oa.example.test/api/bicallback/result"
+    private_detail = "private-detail-" * 400
+
+    def post(url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "code": "NO_PERMISSION",
+                "errMsg": {"token": "private-token", "detail": private_detail},
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    class RecordingRepository:
+        def __init__(self, result):
+            self.result = result
+
+        def get_by_task_id(self, task_id):
+            assert task_id == self.result.task_id
+            return self.result
+
+        def save(self, result):
+            self.result = result
+
+    monkeypatch.setattr("app.services.oa_auto_review_callback.httpx.post", post)
+    command = OaAutoReviewCommand(requestid=2942518, store_code="0001", workflow_id=614)
+    result = _review_result(command)
+    repository = RecordingRepository(result)
+    callback_state, callback_error = _deliver_and_record_oa_callback(
+        repository=repository,
+        result=result,
+        callback_client=HttpOaAutoReviewCallbackClient(callback_url, sleep=lambda _: None),
+        callback_payload=OaAutoReviewCallbackPayload(
+            workflow_id=614,
+            requestid=2942518,
+            store_code="0001",
+            result={"code": 0, "message": "success", "data": {"decision": "reject"}},
+        ),
+        trigger="manual_review",
+    )
+
+    assert callback_state["status"] == "FAILED"
+    assert callback_state["http_status"] == 200
+    assert callback_state["business_accepted"] is False
+    assert isinstance(callback_state["response_body"], str)
+    assert len(callback_state["response_body"]) == 4003
+    assert callback_state["response_body"].endswith("...")
+    assert "private-token" not in callback_state["response_body"]
+    assert callback_state["error"] == "OA callback business response rejected payload: NO_PERMISSION"
+    assert isinstance(callback_error, OaAutoReviewCallbackError)
+    assert private_detail not in str(callback_error)
+    assert repository.result.skill_result["oa_callback_history"][-1] == callback_state
+
+
+@pytest.mark.parametrize(
+    "code,accepted", [("SUCCESS", True), ("UNRECOGNIZED", None)]
+)
+def test_large_callback_response_keeps_known_and_unknown_statuses(
+    monkeypatch, code, accepted
+):
+    callback_url = "https://oa.example.test/api/bicallback/result"
+
+    def post(url, **kwargs):
+        return httpx.Response(
+            200,
+            json={"code": code, "errMsg": {"detail": "x" * 4500}},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr("app.services.oa_auto_review_callback.httpx.post", post)
+    delivery = HttpOaAutoReviewCallbackClient(callback_url, sleep=lambda _: None).send(
+        OaAutoReviewCallbackPayload(
+            workflow_id=614,
+            requestid=2942518,
+            store_code="0001",
+            result={"code": 0, "message": "success", "data": {}},
+        )
+    )
+
+    assert delivery.business_accepted is accepted
+    assert isinstance(delivery.response_body, str)
+    assert len(delivery.response_body) == 4003
+
+
+@pytest.mark.parametrize("body", [{"code": "UNRECOGNIZED"}, {"message": "received"}])
+def test_callback_client_keeps_unknown_business_response_unconfirmed(monkeypatch, body):
+    callback_url = "https://oa.example.test/api/bicallback/result"
+
+    def post(url, **kwargs):
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("app.services.oa_auto_review_callback.httpx.post", post)
+    delivery = HttpOaAutoReviewCallbackClient(
+        callback_url, sleep=lambda _: None
+    ).send(
+        OaAutoReviewCallbackPayload(
+            workflow_id=614,
+            requestid=2942518,
+            store_code="0001",
+            result={"code": 0, "message": "success", "data": {}},
+        )
+    )
+
+    assert delivery.http_status == 200
+    assert delivery.business_accepted is None
 
 
 def _review_result(command):
