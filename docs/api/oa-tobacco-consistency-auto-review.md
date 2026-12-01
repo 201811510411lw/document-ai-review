@@ -108,6 +108,20 @@ POST /api/v1/tobacco-license-consistency/reviews
 只有验真通过才继续营业执照识别和一致性规则。RPA 未启用时保留跳过行为；许可证号缺失
 或候选冲突时不发起验真，交由完整性/证据规则处理。官网验真通过不代表最终审核通过。
 
+企微详情 `GET /api/tobacco/reports/{task_id}` 的 `report.oa` 保留审核时的 OA 表单快照：
+
+| 字段 | OA 来源字段 | 含义 |
+| --- | --- | --- |
+| `business_license_legal_person` | `formtable_main_283.yyzzfrxm` | 营业执照法人姓名 |
+| `store_address` | `formtable_main_283.mddz` | 门店地址 |
+| `valid_from` | `formtable_main_283.yczyxqksrq` | 烟草证有效期开始 |
+| `valid_to` | `formtable_main_283.yczyxqjsrq` | 烟草证有效期结束 |
+
+以上为 OA 填报原值，仅用于来源信息展示，持久化在 `source_evidence.source.oa`，
+不替代附件 OCR 的法人、地址或有效期，不改变审核规则。新审核会保存这些字段；
+历史报告或来源缺值时，详情返回对应字段为 `null`，前端展示空值，不从 OCR 字段回填。
+读取历史报告不会触发 OA 源库查询或回填。
+
 常见错误：
 
 | HTTP | Code | 说明 |

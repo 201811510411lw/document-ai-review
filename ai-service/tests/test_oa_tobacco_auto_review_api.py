@@ -932,6 +932,13 @@ def test_oa_auto_review_executes_current_project_review_chain(monkeypatch, tmp_p
         _source("business_license", 1001),
         _source("tobacco_license", 1002),
     ]
+    # OA form values are source context, not evidence extracted from certificates.
+    source_files[0] = source_files[0].model_copy(update={
+        "business_license_legal_person": "OA 填写法人",
+        "store_address": "OA 填写门店地址",
+        "valid_from": "2020-01-01",
+        "valid_to": "2020-12-31",
+    })
     documents = [_stored(tmp_path, source) for source in source_files]
     repository = NewResultRepository()
 
@@ -976,6 +983,10 @@ def test_oa_auto_review_executes_current_project_review_chain(monkeypatch, tmp_p
     assert oa_source["mdms1"] is None
     assert oa_source["review_mode"] == "standard"
     assert oa_source["review_mode_source"] == "oa_mysql_fields"
+    assert oa_source["business_license_legal_person"] == "OA 填写法人"
+    assert oa_source["store_address"] == "OA 填写门店地址"
+    assert oa_source["valid_from"] == "2020-01-01"
+    assert oa_source["valid_to"] == "2020-12-31"
     rules_by_code = {
         rule["rule_code"]: rule for rule in response["data"]["rule_results"]
     }

@@ -5,6 +5,7 @@
     <van-empty v-else-if="!report" image-size="72" description="未找到该核对报告" />
 
     <main v-else class="detail-shell" :class="{ 'has-manual-bar': canManualReview }">
+      <p v-if="manualNotice" ref="manualNoticeElement" class="manual-notice" role="status">{{ manualNotice }}</p>
       <!-- ① 决策区：只给结论和下一步，动作统一放底部处置条 -->
       <section class="decision-summary" :class="resultMeta.tone">
         <div>
@@ -27,6 +28,18 @@
             <small v-if="issue.detail">{{ issue.detail }}</small>
           </li>
         </ul>
+      </section>
+
+      <section v-if="report.oa" class="content-section oa-application-section">
+        <header class="section-header">
+          <div><p>来源：OA 申请表</p><h2>OA 填报信息</h2></div>
+        </header>
+        <dl class="oa-application-fields">
+          <div><dt>营业执照法人姓名</dt><dd>{{ report.oa.business_license_legal_person || '未提供' }}</dd></div>
+          <div><dt>门店地址</dt><dd>{{ report.oa.store_address || '未提供' }}</dd></div>
+          <div><dt>烟草证有效期开始日期</dt><dd>{{ report.oa.valid_from || '未提供' }}</dd></div>
+          <div><dt>烟草证有效期结束日期</dt><dd>{{ report.oa.valid_to || '未提供' }}</dd></div>
+        </dl>
       </section>
 
       <!-- ② 证据对照台：原件 / 官网验真 / 字段对照 三栏并排 -->
@@ -317,12 +330,18 @@
       v-model:show="manualDialogVisible"
       :title="manualDialogConfig.title"
       show-cancel-button
-      :confirm-button-loading="manualLoading"
+      :confirm-button-text="manualLoading ? '提交中…' : '确认'"
+      :confirm-button-disabled="manualLoading"
+      :cancel-button-disabled="manualLoading"
       :before-close="beforeManualDialogClose"
+      @closed="scrollToManualNotice"
     >
       <div class="manual-checks">
-        <strong>提交前确认</strong>
-        <van-checkbox v-for="check in reviewCheckItems" :key="check.key" v-model="reviewChecks[check.key]" icon-size="16px">{{ check.label }}</van-checkbox>
+        <div class="manual-checks__header">
+          <strong>提交前确认</strong>
+          <van-checkbox :model-value="checksComplete" :indeterminate="checksPartial" :aria-checked="checksPartial ? 'mixed' : String(checksComplete)" aria-label="全选" :disabled="manualLoading" icon-size="16px" @update:model-value="toggleAllChecks">全选</van-checkbox>
+        </div>
+        <van-checkbox v-for="check in reviewCheckItems" :key="check.key" v-model="reviewChecks[check.key]" :disabled="manualLoading" icon-size="16px">{{ check.label }}</van-checkbox>
       </div>
       <van-field
         v-model="manualComment"
@@ -331,9 +350,12 @@
         maxlength="300"
         show-word-limit
         :required="manualDialogConfig.commentRequired"
+        :disabled="manualLoading"
         label="处理说明"
         :placeholder="manualDialogConfig.placeholder"
       />
+      <p v-if="manualLoading" class="manual-dialog-status" role="status">正在保存处理结果并向 OA 回传，请稍候…</p>
+      <p v-if="manualError" class="manual-dialog-error" role="alert">{{ manualError }}</p>
     </van-dialog>
   </div>
 </template>
@@ -354,19 +376,47 @@ import {
   hasManualDecision,
   manualDecision,
   formatAuditJson,
-  manualActionConfig,
 } from '@/features/tobacco/oaCallbackAudit.js'
+import { reviewCheckItems, useTobaccoManualReview } from '@/features/tobacco/manualReview.js'
 import { resolveRpaCertificateNo, resolveRpaPrecheckFailure } from '@/features/tobacco/rpaVerification'
 
 const router = useRouter()
 const route = useRoute()
 const report = ref(null)
 const loading = ref(true)
-const manualLoading = ref(false)
+const manualNoticeElement = ref(null)
 const callbackLoading = ref(false)
-const manualDialogVisible = ref(false)
-const pendingDecision = ref('APPROVE')
-const manualComment = ref('')
+const {
+  visible: manualDialogVisible,
+  loading: manualLoading,
+  comment: manualComment,
+  checks: reviewChecks,
+  config: manualDialogConfig,
+  error: manualError,
+  notice: manualNotice,
+  checksComplete,
+  checksPartial,
+  toggleAll: toggleAllChecks,
+  open: openManualReview,
+  beforeClose: beforeManualDialogClose,
+} = useTobaccoManualReview({
+  submit: (decision, comment) => tobaccoApi.manualReview(route.params.id, decision, comment),
+  onSaved: (_response, decision) => {
+    // 提交接口已确认持久化，即使后续刷新失败也不能继续显示待人工处置。
+    report.value = {
+      ...report.value,
+      manual_review: {
+        status: 'COMPLETED',
+        decision: { APPROVE: 'approved', REJECT: 'rejected', REQUEST_MORE_INFO: 'request_more_info' }[decision],
+      },
+    }
+  },
+  refresh: async () => {
+    const response = await tobaccoApi.detail(route.params.id)
+    report.value = response.report || response
+    loadThumbnails()
+  },
+})
 const rpaVerification = ref(null)
 const rpaCapability = ref(null)
 const screenshotFailed = ref(false)
@@ -394,7 +444,6 @@ const canManualReview = computed(() => (
   && !manuallyDecided.value
 ))
 const canRetryOaCallback = computed(() => canRetryCallback(report.value))
-const manualDialogConfig = computed(() => manualActionConfig(pendingDecision.value))
 const callbackRecordsView = computed(() => callbackRecords(report.value))
 const comparisonFields = computed(() => {
   const item = report.value || {}
@@ -560,15 +609,6 @@ watch(compareItems, (items) => {
     rightCompareKey.value = alternative?.key || ''
   }
 }, { immediate: true })
-
-// ── 人工处置前确认 ──
-const reviewCheckItems = [
-  { key: 'original', label: '已核对上传的证照原件' },
-  { key: 'rpa', label: '已核对官网验真结果或截图' },
-  { key: 'fields', label: '已核对字段差异与规则说明' },
-]
-const reviewChecks = ref({ original: false, rpa: false, fields: false })
-const checksComplete = computed(() => reviewCheckItems.every((check) => reviewChecks.value[check.key]))
 
 watch(rpaScreenshotUrl, () => {
   screenshotFailed.value = false
@@ -791,40 +831,8 @@ async function loadRpaCapability() {
   }
 }
 
-function openManualReview(decision) {
-  pendingDecision.value = decision
-  manualComment.value = ''
-  reviewChecks.value = { original: false, rpa: false, fields: false }
-  manualDialogVisible.value = true
-}
-
-async function beforeManualDialogClose(action) {
-  if (action !== 'confirm') return true
-  if (!checksComplete.value) {
-    showToast('请先逐项确认证据已核对')
-    return false
-  }
-  if (manualDialogConfig.value.commentRequired && !manualComment.value.trim()) {
-    showToast('请填写处理说明')
-    return false
-  }
-  return submitManualReview()
-}
-
-async function submitManualReview() {
-  const decision = pendingDecision.value
-  manualLoading.value = true
-  try {
-    const response = await tobaccoApi.manualReview(route.params.id, decision, manualComment.value.trim())
-    await loadReport()
-    showToast(callbackSuccessMessage(manualDialogConfig.value.success, response.oa_callback))
-    return true
-  } catch (error) {
-    showToast(error.message || '人工复核提交失败')
-    return false
-  } finally {
-    manualLoading.value = false
-  }
+function scrollToManualNotice() {
+  if (manualNotice.value) manualNoticeElement.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
 async function retryOaCallback() {
@@ -1000,7 +1008,17 @@ function ruleFieldDetail(rule) {
 .manual-summary strong { color: #5f4a28; font-size: 13px; }
 .manual-summary span { margin: 0; color: #7c6a4b; font-size: 12px; line-height: 1.45; }
 .manual-checks { display: grid; gap: 8px; margin: 16px 16px 0; padding: 12px 14px; border: 1px solid #e3d5b8; border-radius: 6px; background: #fffaf0; }
-.manual-checks > strong { color: #5f4a28; font-size: 13px; }
+.manual-checks__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.manual-checks__header > strong { color: #5f4a28; font-size: 13px; }
+.manual-dialog-error, .manual-dialog-status { margin: 0; padding: 0 16px 14px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.manual-dialog-error { color: #b44040; }
+.manual-dialog-status { color: #526979; }
+.manual-notice { margin: 0 0 16px; padding: 12px 14px; border: 1px solid #d4e3e9; border-radius: 6px; background: #f0f7fa; color: #24566b; font-size: 13px; line-height: 1.6; }
+.oa-application-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; margin: 0; padding: 16px; border: 1px solid var(--tobacco-line); border-radius: 6px; background: var(--tobacco-surface); }
+.oa-application-fields div { min-width: 0; }
+.oa-application-fields dt { color: var(--tobacco-muted); font-size: 12px; }
+.oa-application-fields dd { margin: 6px 0 0; color: #30485d; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .oa-application-fields { grid-template-columns: 1fr; gap: 14px; } }
 .manual-checks :deep(.van-checkbox) { align-items: flex-start; }
 .manual-checks :deep(.van-checkbox__label) { color: #6b5c3f; font-size: 12px; line-height: 1.5; }
 .manual-actions__buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

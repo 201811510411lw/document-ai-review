@@ -169,6 +169,47 @@ def test_tobacco_report_detail_exposes_callback_audit():
     assert report["oa_callback_history"] == history
 
 
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("oa", [
+    None,
+    {"requestid": 584412},
+    {
+        "requestid": 584412,
+        "business_license_legal_person": "OA 填写法人",
+        "store_address": "OA 门店地址",
+        "valid_from": "2020-01-01",
+        "valid_to": "2020-12-31",
+    },
+])
+def test_tobacco_detail_keeps_oa_form_fields_separate_from_ocr(monkeypatch, cached, oa):
+    row = {
+        "task_id": "tc-oa-form-fields",
+        "document_type": "business_tobacco_consistency",
+        "source_evidence": {"source": {"oa": oa}},
+        "business_license_fields": {"legal_person": "OCR 法人姓名"},
+        "tobacco_license_fields": {"business_address": "OCR 经营地址", "valid_to": "2099-12-31"},
+    }
+
+    class DetailRepository:
+        def get_qc_review_detail(self, task_id):
+            assert task_id == row["task_id"]
+            return None if cached else row
+
+    monkeypatch.setattr(
+        wecom_frontend, "get_tobacco_report",
+        lambda _task_id: wecom_frontend._frontend_tobacco_report(row, detail=True),
+    )
+    report = wecom_frontend.tobacco_report_detail(
+        row["task_id"], _current_user={}, repository=DetailRepository(),
+    )["report"]
+
+    for field in ("business_license_legal_person", "store_address", "valid_from", "valid_to"):
+        assert report["oa"][field] == (oa or {}).get(field)
+    assert report["business_license_person"] == "OCR 法人姓名"
+    assert report["tobacco_license_address"] == "OCR 经营地址"
+    assert row["source_evidence"]["source"]["oa"] == oa
+
+
 def test_tobacco_report_detail_exposes_oa_error_and_rpa_result():
     oa_error = {
         "code": "SOURCE_FILE_PREPARATION_FAILED",

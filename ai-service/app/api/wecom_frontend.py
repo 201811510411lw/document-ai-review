@@ -1035,13 +1035,16 @@ def _tobacco_comparison_verdict(
 
 def _with_oa_fallback(report: dict[str, Any]) -> dict[str, Any]:
     result = dict(report)
-    if result.get("oa"):
-        return result
-    result["oa"] = {
-        "requestid": result.get("source_request_id"),
-        "attachments": [],
-        "unavailable_message": "该历史报告生成时未保存 OA 原文和附件证据，请重新发起核对以补齐来源信息。",
-    }
+    oa = dict(result.get("oa") or {})
+    if not oa:
+        oa = {
+            "requestid": result.get("source_request_id"),
+            "attachments": [],
+            "unavailable_message": "该历史报告生成时未保存 OA 原文和附件证据，请重新发起核对以补齐来源信息。",
+        }
+    for field in ("business_license_legal_person", "store_address", "valid_from", "valid_to"):
+        oa.setdefault(field, None)
+    result["oa"] = oa
     return result
 def _frontend_qc_record(
     row: dict[str, Any],

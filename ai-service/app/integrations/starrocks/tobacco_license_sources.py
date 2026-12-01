@@ -17,6 +17,8 @@ class TobaccoLicenseSourceFile(BaseModel):
     requestid: int | None = None
     store_name: str | None = None
     store_code: str | None = None
+    business_license_legal_person: str | None = None
+    store_address: str | None = None
     summary_title: str | None = None
     content_summary: str | None = None
     tobacco_license_docids: str | None = None
@@ -157,6 +159,8 @@ SELECT
     f.requestid,
     f.mdmc AS store_name,
     f.mdbm AS store_code,
+    f.yyzzfrxm AS business_license_legal_person,
+    f.mddz AS store_address,
     f.qsbt AS summary_title,
     f.nrgk AS content_summary,
     f.ycxsxkz AS tobacco_license_docids,
@@ -370,6 +374,8 @@ def _to_source_file(row: dict[str, Any]) -> TobaccoLicenseSourceFile:
         requestid=_int_or_none(row.get("requestid")),
         store_name=_text_or_none(row.get("store_name")),
         store_code=_text_or_none(row.get("store_code")),
+        business_license_legal_person=_text_or_none(row.get("business_license_legal_person")),
+        store_address=_text_or_none(row.get("store_address")),
         summary_title=_text_or_none(row.get("summary_title")),
         content_summary=_text_or_none(row.get("content_summary")),
         tobacco_license_docids=_text_or_none(row.get("tobacco_license_docids")),

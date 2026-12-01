@@ -32,6 +32,10 @@ def test_build_tobacco_license_source_sql_filters_store_and_attachment_chain():
     assert "r.WORKFLOWID = 614" in sql
     assert "FIND_IN_SET" in sql
     assert "f.yyzz AS business_license_docids" in sql
+    assert "f.yyzzfrxm AS business_license_legal_person" in sql
+    assert "f.mddz AS store_address" in sql
+    assert "f.yczyxqksrq AS valid_from" in sql
+    assert "f.yczyxqjsrq AS valid_to" in sql
     assert "f.mdms" in sql
     assert "f.mdms1" in sql
     assert "'business_license'" in sql
@@ -49,6 +53,8 @@ def test_fetch_latest_tobacco_license_source_files_maps_latest_form_rows_only():
         "requestid": 2801287,
         "store_name": "B65230024",
         "store_code": "B65230024",
+        "business_license_legal_person": "OA 法人姓名",
+        "store_address": "OA 门店地址",
         "summary_title": "",
         "content_summary": "已获得烟草证",
         "tobacco_license_docids": "824576",
@@ -86,6 +92,10 @@ def test_fetch_latest_tobacco_license_source_files_maps_latest_form_rows_only():
 
     assert len(files) == 2
     assert files[0].store_code == "B65230024"
+    assert files[0].business_license_legal_person == "OA 法人姓名"
+    assert files[0].store_address == "OA 门店地址"
+    assert files[0].valid_from == "2026-06-25"
+    assert files[0].valid_to == "2029-06-01"
     assert files[0].docid == 824576
     assert files[0].business_license_docids == "824577"
     assert files[0].document_role == "tobacco_license"
@@ -181,6 +191,10 @@ def test_fetch_source_files_by_request_does_not_select_another_request():
     files = fetch_tobacco_license_source_files_by_request(client, 2801287)
 
     assert [item.requestid for item in files] == [2801287]
+    assert files[0].business_license_legal_person is None
+    assert files[0].store_address is None
+    assert files[0].valid_from is None
+    assert files[0].valid_to is None
     assert "f.requestid = 2801287" in client.executed_sql[0]
 
 
