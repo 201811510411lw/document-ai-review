@@ -888,6 +888,7 @@ def _frontend_user(user: dict[str, Any]) -> dict[str, Any]:
     return {
         "user_id": user_id,
         "name": user.get("display_name") or user.get("name") or user_id,
+        # 兼容现有菜单开关；工作台准入由企微应用可见范围控制，不代表独立管理员角色。
         "is_admin": True,
     }
 

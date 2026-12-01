@@ -181,30 +181,8 @@ def require_web_console_user(
 def require_manual_review_user(
     current_user: dict[str, Any] = Depends(require_web_console_user),
 ) -> dict[str, Any]:
-    """Require a reviewer/admin identity for manual decisions and retries."""
-    provider = str(current_user.get("provider") or "local")
-    external_id = str(current_user.get("external_id") or "").strip()
-    username = str(current_user.get("username") or "").strip()
-    reviewer_ids = _configured_user_ids(settings.wecom_reviewer_user_ids)
-    admin_ids = _configured_user_ids(settings.wecom_admin_user_ids)
-    if provider == "wecom" and external_id in admin_ids:
-        return {**current_user, "role": "admin"}
-    if provider == "wecom" and external_id in reviewer_ids:
-        return {**current_user, "role": "reviewer"}
-    # The built-in local account remains available for isolated local testing.
-    if provider == "local" and username == settings.web_console_auth_username:
-        return {**current_user, "role": "reviewer"}
-    raise HTTPException(
-        status_code=403,
-        detail={
-            "code": "MANUAL_REVIEW_FORBIDDEN",
-            "message": "当前用户没有人工审核权限",
-        },
-    )
-
-
-def _configured_user_ids(value: str) -> set[str]:
-    return {item.strip() for item in value.split(",") if item.strip()}
+    """Require a valid workbench session; WeCom app visibility controls admission."""
+    return current_user
 
 
 def require_oa_token(

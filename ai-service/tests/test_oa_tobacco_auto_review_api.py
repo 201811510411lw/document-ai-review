@@ -1,13 +1,15 @@
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
+from time import time
 
 import httpx
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.api.auth import require_oa_token
+from app.api.auth import SESSION_COOKIE_NAME, _sign_token, require_oa_token
 from app.api.tobacco_license_consistency import (
     OaAutoReviewRequest,
     _oa_response,
@@ -18,7 +20,10 @@ from app.api.tobacco_license_consistency import (
     manual_review_consistency_result,
     retry_oa_review_callback,
     TobaccoManualReviewRequest,
+    get_oa_manual_review_callback_client,
+    get_review_repository,
 )
+from app.main import app
 from app.workflows.tobacco_license_consistency_review.decision import (
     oa_review_decision as _oa_decision,
 )
@@ -2393,3 +2398,97 @@ def test_console_precheck_verifies_confirmed_license_number(monkeypatch, tmp_pat
     assert numbers == ["CORRECTED-001"]
     assert response["report"]["tobacco_license_no"] == "CORRECTED-001"
     assert repository.saved[-1].skill_result["tobacco_license_fields"]["license_no"] == "CORRECTED-001"
+
+
+@pytest.mark.parametrize(
+    "decision,expected",
+    [("APPROVE", "approved"), ("REJECT", "rejected"),
+     ("REQUEST_MORE_INFO", "request_more_info")],
+)
+@pytest.mark.parametrize("reviewer_ids,admin_ids", [("", ""), ("reviewer-1", "admin-1")])
+def test_signed_wecom_user_outside_role_lists_can_decide_oa_review(
+    monkeypatch, decision, expected, reviewer_ids, admin_ids
+):
+    monkeypatch.setattr(settings, "wecom_reviewer_user_ids", reviewer_ids)
+    monkeypatch.setattr(settings, "wecom_admin_user_ids", admin_ids)
+    repository = ManualReviewRepository()
+    app.dependency_overrides[get_review_repository] = lambda: repository
+    app.dependency_overrides[get_oa_manual_review_callback_client] = lambda: None
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE_NAME, _sign_token({
+        "username": "other-user", "display_name": "企微操作人",
+        "provider": "wecom", "external_id": "other-user",
+        "expires_at": int(time()) + 3600,
+    }))
+    try:
+        response = client.post(
+            "/api/v1/tobacco-license-consistency/reviews/tc-oa-614-584412/manual-review",
+            json={"decision": decision, "comment": "已核对材料"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert repository.call["decision"] == expected
+    assert repository.call["reviewer_id"] == "other-user"
+    assert repository.call["reviewer_username"] == "企微操作人"
+
+
+def test_signed_wecom_user_outside_role_lists_can_retry_oa_callback(monkeypatch):
+    monkeypatch.setattr(settings, "wecom_reviewer_user_ids", "reviewer-1")
+    monkeypatch.setattr(settings, "wecom_admin_user_ids", "admin-1")
+    result = _result().model_copy(update={"skill_result": {
+        "oa_claim": {"workflow_id": 614, "requestid": 584412, "store_code": "0001"},
+    }})
+    repository = NewResultRepository()
+    repository.saved.append(_with_persisted_callback(
+        result, status="FAILED", business_accepted=False,
+    ))
+    callback_client = CapturingCallbackClient()
+    app.dependency_overrides[get_review_repository] = lambda: repository
+    app.dependency_overrides[get_oa_manual_review_callback_client] = lambda: callback_client
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE_NAME, _sign_token({
+        "username": "other-user", "display_name": "企微重试人",
+        "provider": "wecom", "external_id": "other-user",
+        "expires_at": int(time()) + 3600,
+    }))
+    try:
+        response = client.post(
+            "/api/v1/tobacco-license-consistency/reviews/tc-oa-614-584412/oa-callback"
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert len(callback_client.payloads) == 1
+    audit = repository.saved[-1].skill_result["oa_callback_history"][-1]
+    assert audit["trigger"] == "manual_retry"
+    assert audit["retry_operator_user_id"] == "other-user"
+    assert audit["retry_operator_name"] == "企微重试人"
+
+
+@pytest.mark.parametrize("endpoint,body", [
+    ("manual-review", {"decision": "APPROVE", "comment": "已核对材料"}),
+    ("oa-callback", None),
+])
+@pytest.mark.parametrize("cookie", [None, "invalid-session"])
+def test_oa_manual_mutations_require_valid_session(endpoint, body, cookie):
+    class NoWritesRepository:
+        def __getattr__(self, name):
+            raise AssertionError(f"unauthenticated request reached repository.{name}")
+
+    app.dependency_overrides[get_review_repository] = lambda: NoWritesRepository()
+    app.dependency_overrides[get_oa_manual_review_callback_client] = lambda: None
+    client = TestClient(app)
+    if cookie:
+        client.cookies.set(SESSION_COOKIE_NAME, cookie)
+    try:
+        response = client.post(
+            f"/api/v1/tobacco-license-consistency/reviews/task-1/{endpoint}",
+            json=body,
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 401

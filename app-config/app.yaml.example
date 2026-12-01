@@ -101,7 +101,7 @@ oa_auto_review:
   tobacco_license_qwen_ocr_model: qwen3.8-max
   callback_url: http://oa.example.com/api/bicallback/result
 
-# 企业微信登录和通知路由配置；密钥、角色用户 ID 和 worker 令牌放在 .env。
+# 企业微信登录和通知路由配置；密钥、通知收件人 ID 和 worker 令牌放在 .env。
 wecom:
   corp_id: your-corp-id
   agent_id: your-agent-id

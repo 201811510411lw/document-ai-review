@@ -146,8 +146,9 @@ GET /health
 `ocr_text` 和 `file.stub_text`。本地路径只适用于受信任的服务端调用场景。
 
 营业执照人工复核的 `decision` 为 `approved` 或 `rejected`，并要求非空的 `comment`。
-`reviewer_id` 仅为历史客户端兼容字段，服务端忽略请求体中的操作人标识，改用当前企业微信
-会话中的 `external_id`，并要求该用户属于配置的 reviewer/admin。
+`reviewer_id` 仅为历史客户端兼容字段，服务端忽略请求体中的操作人标识，使用当前服务端
+会话中的 `external_id`，缺少时回退到 `username`。人工复核要求有效的工作台登录会话，企微用户准入由应用可见范围控制，
+不再要求配置本应用的 reviewer/admin 名单。
 
 ## 5. 食品经营许可证审核
 
@@ -283,8 +284,8 @@ OA callback 的 `result.data.rpa_verification`、以及 `oa-result` 轮询响应
 批量请求使用 `store_identifiers` 数组；返回每个门店的 `completed` 或 `failed` 结果，单项
 失败不会中止其余项目。
 
-控制台查询接口使用 Web Console 会话认证；烟草证人工处置和 OA 回传重试还要求当前企业微信用户为
-配置的 reviewer/admin，操作人身份由服务端会话确定；OA 专用入口使用 `X-OA-Token`。系统只向
+控制台查询、烟草证人工处置和 OA 回传重试均使用 Web Console 会话认证；有效登录用户可执行
+人工审核，不再校验本应用的角色名单，操作人身份由服务端会话确定；OA 专用入口使用 `X-OA-Token`。系统只向
 服务端配置的固定 OA 回调地址推送最终结果，不接受请求方指定任意 callback URL。更完整的对接说明见
 [api/oa-tobacco-consistency-auto-review.md](api/oa-tobacco-consistency-auto-review.md)。
 

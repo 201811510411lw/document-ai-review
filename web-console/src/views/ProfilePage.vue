@@ -11,9 +11,7 @@
       <div class="profile-info">
         <div class="profile-name">{{ userName || '用户' }}</div>
         <div class="profile-id">{{ userId || '-' }}</div>
-        <van-tag :type="isAdmin ? 'primary' : 'default'" size="small">
-          {{ isAdmin ? '管理员' : '普通用户' }}
-        </van-tag>
+        <van-tag type="primary" size="small">工作台用户</van-tag>
       </div>
     </div>
 
@@ -34,7 +32,7 @@
       <van-cell title="退出登录" icon="logout" @click="handleLogout" class="logout-cell" />
     </van-cell-group>
 
-    <!-- 管理员入口（仅 A 可见） -->
+    <!-- 系统管理入口 -->
     <div v-if="isAdmin" class="admin-entrance" @click="router.push('/admin')">
       <van-icon name="setting-o" size="20" color="#1989fa" />
       <span>进入系统管理</span>
@@ -87,7 +85,7 @@
         <p>支持按公司名称、统一社会信用代码搜索证照。支持单个查询、批量文本查询和上传 Excel 查询。</p>
         <h4>效期看板</h4>
         <p>按证照到期状态分类展示：<span class="hl-green">正常</span>（剩余&gt;30天）、<span class="hl-orange">临期</span>（≤30天）、<span class="hl-red">已过期</span>。点击统计卡片可筛选对应状态。</p>
-        <h4>校验审核（管理员）</h4>
+        <h4>校验审核</h4>
         <p>列表展示各证照的 LLM 识别结果与数据库字段的比对：</p>
         <ul>
           <li><b>匹配率</b>：所有校验字段中，识别值与数据库值一致的比例</li>
@@ -102,7 +100,7 @@
           <li><span class="hl-red">已过期</span>：证照已超过有效期</li>
           <li><span class="hl-gray">未识别</span>：未上传证照文件或未识别到有效期</li>
         </ul>
-        <h4>系统管理（管理员）</h4>
+        <h4>系统管理</h4>
         <p>日报推送管理、证照类型管理、数据导出。批量导入仅做解析预览，不会自动入库。</p>
       </div>
     </van-dialog>

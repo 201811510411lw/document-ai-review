@@ -13,6 +13,8 @@
 
 `.env` 文件只接收 `SECRET_ENV_KEYS`；数据库地址、模型名、开关等非敏感配置必须放在 YAML 或真实 Shell 环境。以 `.env.example` 和 `app-config/app.yaml.example` 为模板，不要提交实际 `.env`、`app.local.yaml` 或凭据。
 
+工作台准入由企业微信自建应用的可见范围控制。有效登录用户可以人工审核和重试 OA 回传，无需配置应用内角色名单。`WECOM_REVIEWER_USER_IDS` 只用于通知收件人；`WECOM_ADMIN_USER_IDS` 不再参与授权。匿名请求和失效会话仍会被拒绝，人工操作继续记录操作人及意见。
+
 OA 自动审核必须配置独立的 `OA_AUTO_REVIEW_TOKEN`。未配置或请求头
 `X-OA-Token` 不匹配时，触发和轮询接口均返回 HTTP 401。
 OA 结果回调地址通过 YAML 的 `oa_auto_review.callback_url` 配置。未配置时触发接口返回

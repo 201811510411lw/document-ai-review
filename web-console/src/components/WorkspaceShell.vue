@@ -25,7 +25,7 @@
 
       <button class="sidebar-user" type="button" @click="router.push('/profile')">
         <span class="user-avatar">{{ userInitials }}</span>
-        <span><strong>{{ userName || '用户' }}</strong><small>{{ isAdmin ? '系统管理员' : '业务用户' }}</small></span>
+        <span><strong>{{ userName || '用户' }}</strong><small>工作台用户</small></span>
       </button>
     </aside>
 

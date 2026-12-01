@@ -9,7 +9,7 @@
 | SRM | 提供供应商证照和 SKU 产品报告元数据 | 来源记录缺失、附件缺失或字段不满足筛选条件 |
 | StarRocks | 承载同步后的 SRM、批次报告和 OA 来源表 | 连接或查询失败时返回明确错误，不伪造 demo 来源 |
 | OA | 提供烟草证一致性审核的流程、门店和附件证据 | 通过 ecology MySQL 实时读取流程和附件；提供专用 token 的异步受理与轮询，并向服务端固定地址回调最终结果 |
-| 企业微信 | OAuth 登录、用户角色映射和审核通知 | 登录配置不完整或通知发送失败 |
+| 企业微信 | OAuth 登录、操作人身份和审核通知 | 登录配置不完整或通知发送失败 |
 | OCR / LLM | 文本获取、视觉识别、字段抽取和解释 | 只辅助抽取和结构化，不能替代 Domain Rule 作最终裁判 |
 | 远程文件 | 下载 PDF/JPEG/PNG 并交给文本层、OCR 或视觉 adapter | 超时、HTTP 非 200、空文件、类型不支持或类型冲突 |
 | 影刀 RPA | 烟草证官网验真触发、轮询、查询和 callback 兜底 | 业务负面 `FAILED` 与技术未完成 `ERROR` 必须分开 |
@@ -25,7 +25,7 @@
 | OA ecology 源库 | `oa_source_mysql.host/port/database`，对应 `OA_SOURCE_MYSQL_HOST/PORT/DATABASE`；数据库为 `ecology` | `OA_SOURCE_MYSQL_USER`、`OA_SOURCE_MYSQL_PASSWORD`，应使用只读账号 |
 | OA 附件 NAS | `oa_source_files.nas_root/path_mappings`，对应 `OA_NAS_ROOT` 和 JSON 对象 `OA_NAS_PATH_MAPPINGS`；路径映射结果必须位于允许根目录内 | 无 |
 | OA 自动审核 | `TOBACCO_CONSISTENCY_OA_BUSINESS_LICENSE_FIELD` 等 `tobacco_consistency.oa_*` 配置来源字段；`OA_AUTO_REVIEW_CALLBACK_URL` / `oa_auto_review.callback_url` 配置结果接收地址 | `OA_AUTO_REVIEW_TOKEN` 用于触发和轮询的 `X-OA-Token`；可选的 `OA_AUTO_REVIEW_CALLBACK_TOKEN` 仅在接收端启用鉴权时用于结果回调，且不得与入站 token 复用 |
-| 企业微信 | `wecom.corp_id/agent_id/notification_base_url` 及角色配置，对应 `WECOM_CORP_ID`、`WECOM_AGENT_ID` 等 | `WECOM_SECRET`；通知 worker 另用 `WECOM_WORKER_TOKEN` |
+| 企业微信 | `wecom.corp_id/agent_id/notification_base_url`，对应 `WECOM_CORP_ID`、`WECOM_AGENT_ID` 等；准入由企微应用可见范围控制 | `WECOM_SECRET`；通知 worker 另用 `WECOM_WORKER_TOKEN` |
 | OCR / LLM | provider、模型、超时等；例如 `BUSINESS_LICENSE_VISION_PROVIDER`、`ALIYUN_OCR_API_URL`、`OPENAI_BASE_URL` | `ALIYUN_OCR_APPCODE`、`OPENAI_API_KEY` |
 | 影刀 RPA | `rpa_verification.tobacco_license.*`，对应启用开关、base URL、access key ID、`RPA_VERIFICATION_YINDAO_ROBOT_UUID`、精确账号和超时参数 | `RPA_YINDAO_ACCESS_KEY_SECRET` |
 | 远程文件 | 当前支持类型和默认下载超时由 adapter 固定，没有独立 YAML 映射 | 只使用来源 URL 本身提供的访问能力 |
@@ -40,7 +40,7 @@ Shell 环境变量可覆盖 YAML；dotenv 文件只加载 Secret 白名单。精
 | SRM `category='sku'`、`typeName='产品报告'` | `declared_document_type='product_report'` 和 SKU 专用 Source Task |
 | StarRocks 批次报告行 | `declared_document_type='batch_report'` 的批次 Source Task |
 | OA 流程、门店与三个附件字段 | 烟草一致性来源证据；附件识别结果进入双证 Workflow，OA 门店名不替代证照主体字段 |
-| 企业微信用户 ID 与配置角色列表 | Web Console 的 reviewer/admin 访问角色；未匹配用户按配置策略处理 |
+| 企业微信用户 ID | 工作台会话与人工审核操作人审计；已登录用户可执行人工审核 |
 | 影刀 `parameter`、`responseId` 与任务状态 | 映射为 `AUTHENTIC`、`FAILED` 或 `ERROR`；缺少可判定证据时不得生成业务负面结论 |
 
 ## SRM 与 StarRocks
@@ -62,7 +62,9 @@ OA 自动审核按调用方显式提供的正整数 `workflow_id` 和精确 `req
 
 ## 企业微信
 
-企业微信集成包含 OAuth 登录、用户角色映射和审核通知。OAuth 使用应用 `corp_id`、`agent_id` 与 `secret`；角色和未匹配用户策略由非敏感配置控制。
+企业微信集成包含 OAuth 登录和审核通知。OAuth 使用应用 `corp_id`、`agent_id` 与 `secret`；准入由企业微信自建应用的可见范围控制。工作台保留真实会话校验，所有有效登录用户均可执行人工通过、驳回、要求补件和 OA 回传重试；这些操作继续保存操作人身份和意见，不再使用应用内审核员或管理员名单限制。
+
+`WECOM_REVIEWER_USER_IDS` 仅控制审核通知的收件人，不参与人工审核鉴权；既有 `WECOM_ADMIN_USER_IDS` 不再用于授权，无需配置。`/auth/profile` 中的 `is_admin` 保留为现有菜单兼容字段，工作台统一显示“工作台用户”，不据此声明用户具有独立的管理员角色。
 
 审核完成后可写入通知队列。通知 worker 是独立入口，必须使用 `WECOM_WORKER_TOKEN`，发送失败会按队列策略重试，最多 3 次。该 token 不等同于 Web Console 会话，也不应放入 YAML。
 
