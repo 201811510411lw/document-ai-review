@@ -153,12 +153,16 @@ def test_tobacco_manual_review_is_idempotent_and_persisted(monkeypatch):
         reviewer_id="wecom-user-1",
         reviewer_username="张三",
         reviewed_at=reviewed_at,
+        oa_user_id=3746,
     )
     assert isinstance(first, ManualReviewMutation)
     loaded = repository.get_by_task_id(result.task_id)
     assert loaded.manual_review.operator_user_id == "wecom-user-1"
+    assert loaded.manual_review.oa_user_id == 3746
     assert loaded.manual_review.operator_name == "张三"
     assert loaded.manual_review.action == "approved"
+    assert loaded.audit_events[-1].details["oa_user_id"] == 3746
+    assert repository.get_qc_review_detail(result.task_id)["manual_review"]["oa_user_id"] == 3746
 
     replay = repository.manual_review_qc_review(
         task_id=result.task_id,
@@ -167,8 +171,13 @@ def test_tobacco_manual_review_is_idempotent_and_persisted(monkeypatch):
         reviewer_id="wecom-user-1",
         reviewer_username="张三",
         reviewed_at=datetime(2026, 6, 8, 15, 1, tzinfo=timezone.utc),
+        oa_user_id=9999,
     )
     assert replay.idempotent is True
+    replayed = repository.get_by_task_id(result.task_id)
+    assert replayed.manual_review.oa_user_id == 3746
+    assert len(replayed.audit_events) == 1
+    assert replayed.audit_events[-1].details["oa_user_id"] == 3746
 
     with pytest.raises(ManualReviewAlreadyCompleted):
         repository.manual_review_qc_review(
@@ -464,6 +473,19 @@ def test_request_more_info_completes_current_review_task():
     assert updated.status == ReviewStatus.MANUAL_REVIEWED
     assert updated.needs_manual_review is False
     assert updated.manual_review.action == "request_more_info"
+    assert updated.manual_review.oa_user_id is None
+    assert "oa_user_id" not in updated.audit_events[-1].details
+
+
+def test_manual_review_oa_user_id_model_accepts_legacy_json_and_rejects_invalid_values():
+    legacy = build_review_result().model_dump(mode="json")
+    assert "oa_user_id" not in legacy["manual_review"] or legacy["manual_review"]["oa_user_id"] is None
+    legacy["manual_review"].pop("oa_user_id", None)
+    loaded = ReviewResult.model_validate(legacy)
+    assert loaded.manual_review.oa_user_id is None
+    for invalid in (0, -1):
+        with pytest.raises(ValueError):
+            ManualReview(status=ManualReviewStatus.COMPLETED, oa_user_id=invalid)
 
 
 def test_mysql_repository_reuses_connection_between_queries(monkeypatch):
@@ -502,3 +524,41 @@ def _repository() -> MySQLReviewResultRepository:
             database="document_ai_review",
         )
     )
+
+
+def test_callback_retry_reservation_rejects_stale_state_under_row_lock(monkeypatch):
+    storage = install_mysql_repository_stub(monkeypatch)
+    repository = _repository()
+    result = build_review_result()
+    repository.save(result)
+    pending = {"status": "PENDING", "retry": {"attempts_used": 1, "max_attempts": 4}}
+    reserved = repository.record_oa_callback_state(result.task_id, pending, expected_callback={})
+    assert reserved is not None
+    stale = repository.record_oa_callback_state(result.task_id, pending, expected_callback={})
+    assert stale is None
+    assert sum(connection.rollbacks for connection in storage["connections"]) == 1
+    latest = repository.get_by_task_id(result.task_id)
+    assert len(latest.skill_result["oa_callback_history"]) == 1
+    assert any("FOR UPDATE" in sql for sql in storage["executed_sql"])
+    manual = {"status": "FAILED", "trigger": "manual_review"}
+    repository.record_oa_callback_state(result.task_id, manual)
+    stale_completion = repository.record_oa_callback_state(
+        result.task_id, {"status": "SENT"}, expected_callback=pending,
+    )
+    assert stale_completion is None
+    assert repository.get_by_task_id(result.task_id).skill_result["oa_callback"] == manual
+
+
+def test_callback_reservation_detects_new_manual_decision_even_if_callback_unchanged(monkeypatch):
+    storage = install_mysql_repository_stub(monkeypatch)
+    repository = _repository()
+    result = build_review_result()
+    original_manual = result.manual_review.model_dump(mode="json")
+    result.manual_review = ManualReview(status=ManualReviewStatus.COMPLETED, action="rejected")
+    repository.save(result)
+    reserved = repository.record_oa_callback_state(
+        result.task_id, {"status": "PENDING"}, expected_callback={}, expected_manual_review=original_manual,
+    )
+    assert reserved is None
+    assert "oa_callback" not in repository.get_by_task_id(result.task_id).skill_result
+    assert sum(connection.rollbacks for connection in storage["connections"]) == 1

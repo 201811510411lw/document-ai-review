@@ -101,7 +101,9 @@ make verify-frontend
 | OA 返回 `SOURCE_RECORD_NOT_READY` | 检查 OA ecology MySQL 的连通性、源表中的精确 `workflow_id`/`requestid` 及 NAS 文件落盘；当前“烟草商品建档申请”流程应传 `614`，禁止改为门店模糊查询 |
 | OA 长时间返回 `REVIEW_IN_PROGRESS` | 检查对应 `review_results` 是否为 `RUNNING` 以及执行实例日志；系统不会自动抢占运行态任务，只有确认原执行者已停止后才能人工清理占位并重试 |
 | OA 没有收到结果回调 | 在详情页“OA 回调记录”核对实际目标、请求 JSON、HTTP 状态、响应正文和业务确认状态；HTTP 2xx 空响应只代表送达，不代表 OA 节点已推进；Pod 中途重启时使用 `oa-result` 轮询恢复 |
-| 工作台已审批或驳回，OA 未流转 | 提交后页面顶部“本次 OA 返回结果”展示该次请求的 HTTP 状态、业务状态及脱敏响应正文，报告刷新失败时也保留；`NO_PERMISSION` 显示“OA 权限不足”，即使 HTTP 为 200 也按业务失败记录。本地人工决定保持已保存；OA 配置和节点权限由 OA 端维护 |
+| 工作台已保存人工决定，OA 未流转 | 主状态结合本地决定与 OA 回执展示；明确失败时显示“驳回失败”或“审批失败”，提示“需到 OA 处理”，不将本地保存显示为 OA 已完成。未知或处理中显示“待确认”；成功回执仅表示 OA 已接收，实际节点仍须在 OA 核对。页面保留 HTTP 状态、业务状态及脱敏响应，报告刷新失败也保留本次结果。历史 `SENT + NO_PERMISSION` 同样按失败展示；OA 配置和节点权限由 OA 端维护 |
+| OA 机器人回调记录持续增加 | 自动审核首次发送失败后，普通失败最多自动重试 3 次，`NO_PERMISSION` 最多自动重试 1 次；首次发送与后台重试统一计数，分别最多发送 4 次和 2 次。发送前持久化载荷并预占额度，服务重启不重置；发送期间进程退出会保守消耗一次额度，待占用超时后继续恢复。达到上限停止自动发送，请到 OA 处理，修复后可显式手动重新回调。人工审批/退回使用独立标准流程接口，不进入此恢复循环；已有重复失败历史按实际记录计数，不因升级重新无限重试 |
+| OA 人工操作认证 | 配置 `oa_workflow.base_url/app_id` 及 `.env` 中 `OA_WORKFLOW_SERVER_PUBLIC_KEY`、`OA_WORKFLOW_SERVER_SECRET`；使用管理员已注册许可返回的 SPK/Secret，不要每次点击重新注册。后端按企微账号精确查询 OA LOGINID 获取用户 ID，以该 ID 加密认证后调用标准提交/退回接口；详见 `docs/api/oa-manual-workflow.md` |
 | OCR / LLM 失败 | 检查文件类型与内容、模型配置、API Secret、超时和 provider 日志 |
 | 通知持续失败 | 检查 `WECOM_WORKER_TOKEN`、企业微信应用配置、队列 `attempts` 和最后错误 |
 | RPA 返回 `ERROR` | 检查影刀鉴权、精确账号/机器人配置、超时和响应完整性；不要解释为业务不通过 |

@@ -248,7 +248,7 @@
         <header class="section-header">
           <div><p>投递审计</p><h2>OA 回调记录</h2></div>
           <div class="callback-header-actions">
-            <span>{{ callbackRecordsView.length }} 次</span>
+            <span>{{ callbackRecordsView.length }} 条记录</span>
             <van-button
               v-if="canRetryOaCallback"
               size="small"
@@ -260,6 +260,12 @@
             >重试 OA 回传</van-button>
           </div>
         </header>
+        <van-notice-bar
+          v-if="callbackRetryState?.exhausted"
+          left-icon="warning-o"
+          color="#9d5d1d"
+          background="#fff8e8"
+        >自动重试已停止，需到 OA 处理；修复后可手动重试 OA 回传。</van-notice-bar>
         <van-notice-bar
           v-if="!callbackRecordsView.length"
           left-icon="info-o"
@@ -287,8 +293,12 @@
               color="#7a6500"
               background="#fff8e8"
             >该历史回调未保存请求正文和接收端响应</van-notice-bar>
+            <details v-if="record.request_body">
+              <summary>发送表单</summary>
+              <pre>{{ formatAuditJson(record.request_body) }}</pre>
+            </details>
             <details v-if="record.request_payload">
-              <summary>发送 JSON</summary>
+              <summary>{{ record.delivery_kind === 'workflow_action' ? '人工决定记录' : '发送 JSON' }}</summary>
               <pre>{{ formatAuditJson(record.request_payload) }}</pre>
             </details>
             <details v-if="record.response_body != null">
@@ -313,7 +323,7 @@
             <van-button size="small" plain :loading="manualLoading" @click="openManualReview('REQUEST_MORE_INFO')">要求补件</van-button>
           </div>
         </div>
-        <p class="manual-impact">提交后系统会向 OA 回传处理结果；OA 流程是否推进以 OA 节点规则为准。</p>
+        <p class="manual-impact">{{ report.oa ? '提交后，以当前审核人的 OA 账号执行审批或退回，执行结果将在本页显示。' : '提交后保存人工审核决定。' }}</p>
       </section>
     </main>
 
@@ -385,7 +395,8 @@ import {
   callbackTriggerLabel,
   canRetryCallback,
   hasManualDecision,
-  manualDecision,
+  manualOutcomeMeta,
+  normalizedManualDecision,
   formatAuditJson,
 } from '@/features/tobacco/oaCallbackAudit.js'
 import { reviewCheckItems, useTobaccoManualReview } from '@/features/tobacco/manualReview.js'
@@ -413,14 +424,18 @@ const {
   beforeClose: beforeManualDialogClose,
 } = useTobaccoManualReview({
   submit: (decision, comment) => tobaccoApi.manualReview(route.params.id, decision, comment),
-  onSaved: (_response, decision) => {
+  onSaved: (response, decision) => {
     // 提交接口已确认持久化，即使后续刷新失败也不能继续显示待人工处置。
     report.value = {
       ...report.value,
       manual_review: {
         status: 'COMPLETED',
-        decision: { APPROVE: 'approved', REJECT: 'rejected', REQUEST_MORE_INFO: 'request_more_info' }[decision],
+        decision: normalizedManualDecision(decision),
       },
+      oa_callback: response.oa_callback || null,
+      oa_callback_history: response.oa_callback
+        ? [...(report.value?.oa_callback_history || []), response.oa_callback].slice(-50)
+        : [],
     }
   },
   refresh: async () => {
@@ -433,14 +448,10 @@ const rpaVerification = ref(null)
 const rpaCapability = ref(null)
 const screenshotFailed = ref(false)
 const manuallyDecided = computed(() => hasManualDecision(report.value))
+const manualOutcome = computed(() => manualOutcomeMeta(report.value))
 const resultMeta = computed(() => {
   const result = report.value?.overall_result
-  if (manuallyDecided.value) {
-    const decision = manualDecision(report.value)
-    if (decision === 'approved' || decision === 'APPROVE') return { label: '人工通过', tone: 'passed', icon: 'success' }
-    if (decision === 'request_more_info' || decision === 'REQUEST_MORE_INFO') return { label: '待补件', tone: 'pending', icon: 'warning-o' }
-    return { label: '人工驳回', tone: 'failed', icon: 'cross' }
-  }
+  if (manualOutcome.value) return manualOutcome.value
   if (report.value?.processing_status === 'processing') return { label: '审核处理中', tone: 'pending', icon: 'clock-o' }
   if (['manual_review', 'failed'].includes(report.value?.processing_status)) {
     return { label: '待人工处理', tone: 'pending', icon: 'warning-o' }
@@ -457,6 +468,7 @@ const canManualReview = computed(() => (
 ))
 const canRetryOaCallback = computed(() => canRetryCallback(report.value))
 const callbackRecordsView = computed(() => callbackRecords(report.value))
+const callbackRetryState = computed(() => report.value?.oa_callback?.retry || callbackRecordsView.value[0]?.retry)
 const comparisonFields = computed(() => {
   const item = report.value || {}
   return [
@@ -522,6 +534,7 @@ const keyIssues = computed(() => {
 })
 
 const actionHint = computed(() => {
+  if (manualOutcome.value?.hint) return manualOutcome.value.hint
   if (rpaPrecheckFailure.value) return '请先修复 OA 附件来源或 NAS 挂载，再使用新提交重新审核。'
   if (rpaStatus.value === 'NOT_FOUND') return '建议先核对许可证号识别是否正确，必要时修正编码后重新验真。'
   if (['SUSPECTED', 'FAILED'].includes(rpaStatus.value)) return '官网信息与上传证照不一致，建议核对原件后人工处理。'

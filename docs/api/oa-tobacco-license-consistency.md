@@ -156,17 +156,17 @@ OA callback 会把截图地址、Data URL 或裸 Base64 统一转换为裸 Base6
   `rule_code`、`rule_name`、`message`、`suggestion` 和完整 `details`，`reject_reason_text`
   提供可直接写入 OA 流转意见的合并文本。
 - `manual_review`：证据可靠但存在 1..3 项普通字段差异，或子审核未就绪、关键证据缺失、
-  候选冲突、人工明确要求补件等不能自动形成结论的领域结果。callback 使用带
+  候选冲突等不能自动形成结论的领域结果。callback 使用带
   `REVIEW_REQUIRES_MANUAL_REVIEW` 的非重试 `exception`；自动人工复核进入专用人工审批节点，
-  明确要求补件则退回补件。
+  人工处置通过独立流程接口执行。
 - `exception`：callback 传输层同时承载两类结果。`error.code=REVIEW_REQUIRES_MANUAL_REVIEW`
-  且 `retryable=false` 时进入人工审批或退回补件；其他情况表示 StarRocks、NAS、OCR、LLM、
+  且 `retryable=false` 时进入人工审批；其他情况表示 StarRocks、NAS、OCR、LLM、
   持久化或 RPA 技术失败，OA 可根据 `data.error.retryable` 决定是否重试。领域结果仍分别保留
   `manual_review` 和 `exception`。
 
-控制台人工驳回和要求补件必须填写处理说明。人工通过回调使用“人工复核通过”摘要；人工驳回
-使用“人工复核驳回”摘要并包含 `MANUAL_REVIEW_REJECTED` 原因；要求补件的持久化结果保持
-`decision=manual_review`，callback 使用带专用错误码的非重试 `exception` 退回补件。
+控制台人工驳回和要求补件必须填写处理说明。人工处置使用企微会话映射出的 OA 用户身份，
+通过 OA 标准 `submitRequest` / `rejectRequest` 操作当前流程，不调用机器人 `bicallback`。
+认证、账号映射与失败处理见 [人工流程认证与操作](oa-manual-workflow.md)。
 
 触发请求已被正常受理时 `code` 为 `0`；鉴权失败返回 HTTP 401，参数校验失败返回
 HTTP 422，回调地址未配置返回 HTTP 503。最终 `exception` 作为回调业务结果发送。
@@ -195,6 +195,7 @@ Windows PowerShell 可改为 `$env:OA_AUTO_REVIEW_TOKEN = '<shared-secret>'`。�
 
 请求头：`X-OA-Token: <shared-secret>`。响应使用相同的
 `code / message / data` 包装，最终决策位于 `data.callback.decision`。
+已完成人工决定的任务返回 HTTP `409` 和 `OA_MANUAL_ACTION_NOT_REPLAYABLE`，不再向机器人提供人工决定。
 
 ## 运维配置
 

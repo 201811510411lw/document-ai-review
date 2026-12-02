@@ -198,6 +198,8 @@ CONFIG_KEY_PATHS = {
     "OA_AUTO_REVIEW_TOKEN": ("oa_auto_review", "token"),
     "OA_AUTO_REVIEW_CALLBACK_URL": ("oa_auto_review", "callback_url"),
     "OA_AUTO_REVIEW_CALLBACK_TOKEN": ("oa_auto_review", "callback_token"),
+    "OA_WORKFLOW_BASE_URL": ("oa_workflow", "base_url"),
+    "OA_WORKFLOW_APP_ID": ("oa_workflow", "app_id"),
     "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL": (
         "oa_auto_review",
         "tobacco_license_qwen_ocr_model",
@@ -244,6 +246,8 @@ SECRET_ENV_KEYS = {
     "WEB_CONSOLE_AUTH_PASSWORD",
     "OA_AUTO_REVIEW_TOKEN",
     "OA_AUTO_REVIEW_CALLBACK_TOKEN",
+    "OA_WORKFLOW_SERVER_PUBLIC_KEY",
+    "OA_WORKFLOW_SERVER_SECRET",
     "WECOM_REVIEWER_USER_IDS",
     "WECOM_ADMIN_USER_IDS",
     "WEB_CONSOLE_AUTH_SECRET",
@@ -344,6 +348,10 @@ class Settings(BaseModel):
         os.environ.get("WEB_CONSOLE_AUTH_TOKEN_TTL_SECONDS", "28800")
     )
     oa_auto_review_token: str = os.environ.get("OA_AUTO_REVIEW_TOKEN", "")
+    oa_workflow_base_url: str = os.environ.get("OA_WORKFLOW_BASE_URL", "")
+    oa_workflow_app_id: str = os.environ.get("OA_WORKFLOW_APP_ID", "")
+    oa_workflow_server_public_key: str = os.environ.get("OA_WORKFLOW_SERVER_PUBLIC_KEY", "")
+    oa_workflow_server_secret: str = os.environ.get("OA_WORKFLOW_SERVER_SECRET", "")
     oa_auto_review_callback_url: str = os.environ.get(
         "OA_AUTO_REVIEW_CALLBACK_URL", ""
     )

@@ -84,6 +84,7 @@ class ManualReview(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     reviewer: str | None = None
     operator_user_id: str | None = None
+    oa_user_id: int | None = Field(default=None, gt=0)
     operator_name: str | None = None
     action: str | None = None
     comment: str | None = None

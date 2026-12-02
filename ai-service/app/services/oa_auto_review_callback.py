@@ -22,6 +22,12 @@ class OaAutoReviewCallbackPayload(BaseModel):
 
 
 class OaAutoReviewCallbackClient(Protocol):
+    def send_once(
+        self, payload: OaAutoReviewCallbackPayload
+    ) -> "OaAutoReviewCallbackDelivery | None":
+        """Perform exactly one network attempt for recovery's persisted budget."""
+        ...
+
     def send(
         self, payload: OaAutoReviewCallbackPayload
     ) -> "OaAutoReviewCallbackDelivery | None":
@@ -69,12 +75,18 @@ class HttpOaAutoReviewCallbackClient:
         self._max_attempts = max_attempts
         self._sleep = sleep
 
+    def send_once(self, payload: OaAutoReviewCallbackPayload) -> OaAutoReviewCallbackDelivery:
+        return self.send(payload, max_attempts=1)
+
     def send(
-        self, payload: OaAutoReviewCallbackPayload
+        self, payload: OaAutoReviewCallbackPayload, *, max_attempts: int | None = None
     ) -> OaAutoReviewCallbackDelivery:
+        attempts = min(self._max_attempts, max_attempts) if max_attempts is not None else self._max_attempts
+        if attempts < 1:
+            raise ValueError("max_attempts must be positive")
         last_error: Exception | None = None
         last_delivery: OaAutoReviewCallbackDelivery | None = None
-        for attempt in range(1, self._max_attempts + 1):
+        for attempt in range(1, attempts + 1):
             started_at = monotonic()
             last_delivery = OaAutoReviewCallbackDelivery(
                 target=self._callback_target,
@@ -87,7 +99,7 @@ class HttpOaAutoReviewCallbackClient:
                 payload.requestid,
                 payload.store_code,
                 attempt,
-                self._max_attempts,
+                attempts,
                 self._callback_target,
             )
             try:
@@ -110,7 +122,7 @@ class HttpOaAutoReviewCallbackClient:
                     payload.requestid,
                     payload.store_code,
                     attempt,
-                    self._max_attempts,
+                    attempts,
                     type(error).__name__,
                     _elapsed_milliseconds(started_at),
                 )
@@ -131,7 +143,7 @@ class HttpOaAutoReviewCallbackClient:
                             payload.requestid,
                             payload.store_code,
                             attempt,
-                            self._max_attempts,
+                            attempts,
                             response.status_code,
                             _elapsed_milliseconds(started_at),
                         )
@@ -150,7 +162,7 @@ class HttpOaAutoReviewCallbackClient:
                         payload.requestid,
                         payload.store_code,
                         attempt,
-                        self._max_attempts,
+                        attempts,
                         response.status_code,
                         _elapsed_milliseconds(started_at),
                     )
@@ -163,7 +175,7 @@ class HttpOaAutoReviewCallbackClient:
                         payload.requestid,
                         payload.store_code,
                         attempt,
-                        self._max_attempts,
+                        attempts,
                         response.status_code,
                         _elapsed_milliseconds(started_at),
                     )
@@ -181,16 +193,16 @@ class HttpOaAutoReviewCallbackClient:
                     payload.requestid,
                     payload.store_code,
                     attempt,
-                    self._max_attempts,
+                    attempts,
                     response.status_code,
                     _elapsed_milliseconds(started_at),
                 )
 
-            if attempt < self._max_attempts:
+            if attempt < attempts:
                 self._sleep(_retry_delay_seconds(attempt))
 
         raise OaAutoReviewCallbackError(
-            f"OA callback delivery failed after {self._max_attempts} attempts",
+            f"OA callback delivery failed after {attempts} attempts",
             delivery=last_delivery,
         ) from last_error
 

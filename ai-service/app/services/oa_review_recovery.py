@@ -1,10 +1,11 @@
 import logging
 import threading
-import time
+from datetime import datetime, timezone
 
 from app.api.tobacco_license_consistency import (
-    _oa_callback_response,
-    _oa_callback_state,
+    _callback_matches_manual_review,
+    _deliver_and_record_oa_callback,
+    _save_oa_callback_state,
     _stored_oa_callback_payload,
 )
 from app.integrations.mysql_client import MySqlFetchClient
@@ -14,7 +15,8 @@ from app.integrations.starrocks.tobacco_license_sources import (
 )
 from app.models import ReviewStatus
 from app.repositories.review_result_repository import MySQLReviewResultRepository
-from app.services.oa_auto_review_callback import OaAutoReviewCallbackPayload, OaAutoReviewCallbackClient
+from app.services.oa_auto_review_callback import OaAutoReviewCallbackClient
+from app.services.oa_callback_retry import callback_retry_budget
 from app.services.oa_tobacco_auto_review import OaTobaccoAutoReviewService, _oa_source_snapshot
 from app.services.tobacco_license_files import TobaccoLicenseFileStore
 
@@ -54,12 +56,21 @@ class OaReviewRecoveryScheduler:
             if (
                 result.document_type != "business_tobacco_consistency"
                 or result.status == ReviewStatus.RUNNING
+                or result.manual_review.status.value == "COMPLETED"
             ):
                 continue
             callback = dict((result.skill_result or {}).get("oa_callback") or {})
             history = list((result.skill_result or {}).get("oa_callback_history") or [])
             latest_callback = history[-1] if history and isinstance(history[-1], dict) else {}
-            if callback.get("business_accepted") is True or latest_callback.get("business_accepted") is True:
+            if callback.get("status") == "PENDING":
+                try:
+                    reserved_at = datetime.fromisoformat(callback["updated_at"])
+                    if (datetime.now(timezone.utc) - reserved_at).total_seconds() < 120:
+                        continue
+                except (KeyError, TypeError, ValueError):
+                    pass
+            current_callback = callback if callback.get("status") != "PENDING" else latest_callback
+            if current_callback.get("business_accepted") is True:
                 continue
             callback_status = callback.get("status")
             callback_retryable = callback_status == "SENT" and callback.get("business_accepted") is not True
@@ -79,34 +90,23 @@ class OaReviewRecoveryScheduler:
                     result.task_id,
                 )
                 continue
-            service.update_callback_state(result.task_id, status="PENDING")
-            try:
-                delivery = self._callback_client.send(payload)
-            except Exception as error:
-                service.update_callback_state(
-                    result.task_id,
-                    status="FAILED",
-                    error=str(error),
-                    callback_state=_oa_callback_state(
-                        "FAILED",
-                        error=str(error),
-                        trigger="recovery",
-                        request_payload=payload,
-                        delivery=getattr(error, "delivery", None),
-                    ),
-                )
-                logger.exception("[OA恢复][回调失败] task_id=%s", result.task_id)
-            else:
-                service.update_callback_state(
-                    result.task_id,
-                    status="SENT",
-                    callback_state=_oa_callback_state(
-                        "SENT",
-                        trigger="recovery",
-                        request_payload=payload,
-                        delivery=delivery,
-                    ),
-                )
+            if not _callback_matches_manual_review(result, payload):
+                continue
+            budget = callback_retry_budget(callback, history)
+            if budget.attempts_used >= budget.max_attempts:
+                if not callback.get("retry", {}).get("exhausted"):
+                    stopped = {**current_callback, "status": "FAILED", "retry": budget.after_attempt(current_callback, reserved=True).model_dump(mode="json")}
+                    _save_oa_callback_state(self._repository, result, stopped, expected_callback=callback)
+                continue
+            _, error = _deliver_and_record_oa_callback(
+                repository=self._repository,
+                result=result,
+                callback_client=self._callback_client,
+                callback_payload=payload,
+                trigger="recovery",
+            )
+            if error is not None:
+                logger.warning("[OA恢复][回调失败] task_id=%s error=%s", result.task_id, error)
 
     def _backfill_source_evidence(self, service: OaTobaccoAutoReviewService) -> None:
         if self._source_client is None or self._file_store is None:

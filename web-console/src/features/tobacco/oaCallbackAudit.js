@@ -46,8 +46,74 @@ export function hasManualDecision(report) {
   return hasCompletedManualDecision(report)
 }
 
+const MANUAL_OUTCOMES = {
+  approved: { action: '审批', local: '人工通过', accepted: 'OA 已接收审批', icon: 'success' },
+  rejected: { action: '驳回', local: '人工驳回', accepted: 'OA 已接收驳回', icon: 'cross' },
+  request_more_info: { action: '补件', local: '待补件', accepted: 'OA 已接收补件', icon: 'warning-o' },
+}
+
+export function normalizedManualDecision(decision) {
+  return {
+    APPROVE: 'approved',
+    REJECT: 'rejected',
+    REQUEST_MORE_INFO: 'request_more_info',
+  }[decision] || decision
+}
+
+function callbackMatchesDecision(record, decision) {
+  if (record?.trigger === 'auto_review') return false
+  const data = record?.request_payload?.result?.data
+  const callbackDecision = data?.decision
+  if (!callbackDecision) return true
+  if (decision === 'request_more_info') {
+    return callbackDecision === 'manual_review'
+      || (callbackDecision === 'exception' && (
+        data.review_decision === 'manual_review'
+        || data.error?.code === 'REVIEW_REQUIRES_MANUAL_REVIEW'
+      ))
+  }
+  return callbackDecision === {
+    approved: 'pass', rejected: 'reject',
+  }[decision]
+}
+
+export function manualOutcomeMeta(report, callbackOverride) {
+  if (!hasCompletedManualDecision(report)) return null
+  const decision = normalizedManualDecision(manualDecision(report))
+  const outcome = MANUAL_OUTCOMES[decision]
+  if (!outcome) return null
+  if (!report?.oa?.requestid && !callbackOverride) {
+    return { label: outcome.local, tone: decision === 'approved' ? 'passed' : decision === 'rejected' ? 'failed' : 'pending', icon: outcome.icon, hint: '' }
+  }
+
+  const records = report?.oa_callback
+    ? [report.oa_callback, ...callbackRecords(report)]
+    : callbackRecords(report)
+  const latestManualRecord = records.find((item) => item?.trigger !== 'auto_review')
+  const record = callbackOverride === undefined
+    ? (callbackMatchesDecision(latestManualRecord, decision) ? latestManualRecord : null)
+    : callbackOverride
+  if (record && (isOaPermissionDenied(record) || record.status === 'FAILED' || record.business_accepted === false)) {
+    return {
+      label: `${outcome.action}失败`, tone: 'failed', icon: 'cross',
+      hint: `${outcome.action}失败，需到 OA 处理；本地人工决定已保存`,
+    }
+  }
+  if (record?.business_accepted === true && record.status !== 'PENDING') {
+    return {
+      label: outcome.accepted, tone: decision === 'rejected' ? 'failed' : 'passed', icon: outcome.icon,
+      hint: `本地人工决定已保存，OA 已接收${outcome.action}回传；请在 OA 核对节点处理结果`,
+    }
+  }
+  return {
+    label: `${outcome.action}待确认`, tone: 'pending', icon: 'warning-o',
+    hint: `本地人工决定已保存，OA ${outcome.action}回传尚未确认，请到 OA 核对`,
+  }
+}
+
 export function canRetryCallback(report) {
   if (!report?.oa?.requestid || report?.processing_status === 'processing') return false
+  if (normalizedManualDecision(report?.manual_review?.action || report?.manual_review?.decision)) return false
   const latest = callbackRecords(report)[0]
   if (!latest) return false
   if (latest.status === 'FAILED' || latest.business_accepted === false) return true
@@ -104,20 +170,28 @@ export function formatAuditJson(value) {
 }
 
 export function callbackSuccessMessage(baseMessage, callback) {
+  const action = {
+    '已人工通过': '审批决定',
+    '已驳回': '驳回决定',
+    '已要求补件': '补件决定',
+    'OA 回调已重新发送': 'OA 回调重试',
+  }[baseMessage] || baseMessage
+  const saved = action === 'OA 回调重试' ? '回调结果已保存' : '本地决定已保存'
+  const failure = action === 'OA 回调重试' ? 'OA 回调重试失败' : `${action.replace('决定', '')}失败`
   if (!callback) {
-    return `${baseMessage}，本地已保存，OA 回传状态未知`
+    return `${action}，${saved}，OA 回传状态未知，需到 OA 核对`
   }
   if (isOaPermissionDenied(callback)) {
-    return `${baseMessage}，本地已保存，但 OA 回传失败（NO_PERMISSION），请检查 OA 接口账号及当前节点的操作权限`
+    return `${failure}，需到 OA 处理；${saved}。OA 回传失败（NO_PERMISSION），请检查接口账号及当前节点的操作权限`
   }
   if (callback.status === 'PENDING') {
-    return `${baseMessage}，本地已保存，OA 回传处理中`
+    return `${action}，${saved}，OA 回传处理中`
   }
   if (callback?.status === 'FAILED' || callback?.business_accepted === false) {
-    return `${baseMessage}，本地已保存，但 OA 回传失败`
+    return `${failure}，需到 OA 处理；${saved}。OA 回传失败`
   }
   if (callback?.business_accepted === true) {
-    return `${baseMessage}，本地已保存，OA 已接受`
+    return `${action}，${saved}，OA 已接收回传，请在 OA 核对节点处理结果`
   }
-  return `${baseMessage}，本地已保存，HTTP 已投递，OA 尚未确认`
+  return `${action}，${saved}，HTTP 已投递，OA 尚未确认，需到 OA 核对`
 }

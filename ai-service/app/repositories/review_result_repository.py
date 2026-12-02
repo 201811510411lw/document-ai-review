@@ -260,6 +260,9 @@ class MySQLReviewResultRepository:
         self,
         task_id: str,
         callback_state: dict[str, Any],
+        *,
+        expected_callback: dict[str, Any] | None = None,
+        expected_manual_review: dict[str, Any] | None = None,
     ) -> ReviewResult | None:
         """Append callback audit under a row lock without replacing review state."""
         self._ensure_schema_once()
@@ -271,9 +274,16 @@ class MySQLReviewResultRepository:
                 )
                 row = cursor.fetchone()
                 if row is None:
+                    connection.rollback()
                     return None
                 result = ReviewResult.model_validate_json(row["payload_json"])
                 skill_result = dict(result.skill_result or {})
+                if expected_callback is not None and dict(skill_result.get("oa_callback") or {}) != expected_callback:
+                    connection.rollback()
+                    return None
+                if expected_manual_review is not None and result.manual_review.model_dump(mode="json") != expected_manual_review:
+                    connection.rollback()
+                    return None
                 history = list(skill_result.get("oa_callback_history") or [])
                 history.append(jsonable_encoder(callback_state))
                 updated = result.model_copy(
@@ -1220,6 +1230,7 @@ class MySQLReviewResultRepository:
         reviewer_id: str,
         reviewer_username: str,
         reviewed_at: datetime,
+        oa_user_id: int | None = None,
     ) -> ManualReviewMutation | None:
         self._ensure_schema_once()
         table = self._qc_projection_table_for_task(task_id)
@@ -1264,6 +1275,7 @@ class MySQLReviewResultRepository:
                         reviewer_id=reviewer_id,
                         reviewer_username=reviewer_username,
                         reviewed_at=reviewed_at,
+                        oa_user_id=oa_user_id,
                     )
                     if payload_row is not None
                     else None
@@ -3174,6 +3186,14 @@ def _with_oa_callback_audit(
     review_result: ReviewResult,
 ) -> dict[str, Any]:
     skill_result = _skill_result_dict(review_result)
+    if review_result.document_type == "business_tobacco_consistency" and isinstance(detail.get("manual_review"), dict):
+        detail = {
+            **detail,
+            "manual_review": {
+                **detail["manual_review"],
+                "oa_user_id": review_result.manual_review.oa_user_id,
+            },
+        }
     return {
         **detail,
         "oa_error": skill_result.get("oa_error"),
@@ -3653,6 +3673,7 @@ def _manual_review_payload(
     reviewer_id: str,
     reviewer_username: str,
     reviewed_at: datetime,
+    oa_user_id: int | None = None,
 ) -> ReviewResult:
     result = ReviewResult.model_validate_json(payload_json)
     audit_event = AuditEvent(
@@ -3670,6 +3691,7 @@ def _manual_review_payload(
             "reviewer_username": reviewer_username,
             "operator_user_id": reviewer_id,
             "operator_name": reviewer_username,
+            **({"oa_user_id": oa_user_id} if oa_user_id is not None else {}),
         },
     )
     return result.model_copy(
@@ -3681,6 +3703,7 @@ def _manual_review_payload(
                 reasons=result.manual_review.reasons,
                 reviewer=reviewer_id,
                 operator_user_id=reviewer_id,
+                oa_user_id=oa_user_id,
                 operator_name=reviewer_username,
                 action=decision,
                 comment=comment,

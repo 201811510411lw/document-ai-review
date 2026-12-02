@@ -40,8 +40,22 @@ class CapturingCallbackClient:
     def __init__(self):
         self.payloads = []
 
-    def send(self, payload):
+    def send_once(self, payload):
         self.payloads.append(payload)
+
+
+class CallbackRepository:
+    def __init__(self, result):
+        self.result = result
+
+    def get_by_task_id(self, task_id):
+        return self.result if self.result and self.result.task_id == task_id else None
+
+    def save(self, result):
+        self.result = result
+
+    def list_review_results(self):
+        return [self.result] if self.result else []
 
 
 class SubmissionSqlClient:
@@ -211,6 +225,7 @@ def test_background_review_posts_result_with_original_oa_identity():
         command=command,
         review_service=CompletedReviewService(),
         callback_client=callback_client,
+        repository=CallbackRepository(_review_result(command)),
     )
 
     payload = callback_client.payloads[0]
@@ -235,6 +250,7 @@ def test_resubmission_callback_carries_submission_identity():
         command=command,
         review_service=CompletedReviewService(),
         callback_client=callback_client,
+        repository=CallbackRepository(_review_result(command)),
     )
 
     payload = callback_client.payloads[0]
@@ -254,6 +270,7 @@ def test_duplicate_background_review_does_not_callback_in_progress_as_final_resu
         ),
         review_service=RunningReviewService(),
         callback_client=callback_client,
+        repository=CallbackRepository(None),
     )
 
     assert callback_client.payloads == []
@@ -754,3 +771,160 @@ def _review_result(command):
         updated_at=now,
         skill_result={},
     )
+
+
+@pytest.mark.parametrize("entry", ["auto_review", "manual_review"])
+@pytest.mark.parametrize("interruption", ["before_send", "after_send"])
+def test_first_delivery_persists_new_payload_before_process_loss_and_recovers(
+    monkeypatch, entry, interruption,
+):
+    from app.api.tobacco_license_consistency import (
+        TobaccoManualReviewRequest, _oa_callback_response, manual_review_consistency_result,
+    )
+    from app.integrations.oa_user_identity import OaUserIdentity
+    from app.services.oa_review_recovery import OaReviewRecoveryScheduler
+
+    command = OaAutoReviewCommand(requestid=584412, store_code="0001", workflow_id=614)
+    result = _review_result(command)
+    result.skill_result["oa_claim"] = {
+        "workflow_id": 614, "requestid": 584412, "store_code": "0001",
+    }
+    old_payload = OaAutoReviewCallbackPayload(
+        workflow_id=614, requestid=584412, store_code="0001", result=_oa_callback_response(result),
+    ).model_dump(mode="json")
+    if entry == "manual_review":
+        old = {"status": "SENT", "business_accepted": True, "trigger": "auto_review", "request_payload": old_payload}
+        result.skill_result.update(oa_callback=old, oa_callback_history=[old])
+
+    class InterruptingRepository(CallbackRepository):
+        interrupt = interruption == "after_send"
+
+        def save(self, updated):
+            if self.interrupt and updated.skill_result.get("oa_callback", {}).get("status") == "SENT":
+                self.interrupt = False
+                raise KeyboardInterrupt()
+            super().save(updated)
+
+        def manual_review_qc_review(self, **kwargs):
+            self.result = self.result.model_copy(update={
+                "status": ReviewStatus.MANUAL_REVIEWED,
+                "manual_review": ManualReview(
+                    status=ManualReviewStatus.COMPLETED,
+                    action=kwargs["decision"], comment=kwargs["comment"], reviewed_at=kwargs["reviewed_at"],
+                    reviewer=kwargs["reviewer_id"], operator_user_id=kwargs["reviewer_id"],
+                    operator_name=kwargs["reviewer_username"], oa_user_id=kwargs["oa_user_id"],
+                ),
+            })
+            return {"task_id": self.result.task_id}
+
+    repository = InterruptingRepository(result)
+    sent = []
+    def post(url, **kwargs):
+        pending = repository.result.skill_result["oa_callback"]
+        assert pending["status"] == "PENDING"
+        assert pending["request_payload"] == kwargs["json"]
+        assert "response_body" not in pending
+        sent.append(kwargs["json"])
+        return httpx.Response(200, json={"code": 0}, request=httpx.Request("POST", url))
+    monkeypatch.setattr("app.services.oa_auto_review_callback.httpx.post", post)
+    http_client = HttpOaAutoReviewCallbackClient("https://oa.example.test/callback", sleep=lambda _: None)
+    class BeforeSendInterrupt:
+        def send_once(self, payload):
+            assert repository.result.skill_result["oa_callback"]["request_payload"] == payload.model_dump(mode="json")
+            raise KeyboardInterrupt()
+    class ManualAfterSend:
+        def send_once(self, payload):
+            assert repository.result.skill_result["oa_callback"]["request_payload"] == payload.model_dump(mode="json")
+            sent.append(payload.model_dump(mode="json"))
+            return OaAutoReviewCallbackDelivery(
+                target="https://oa.example.test/api/workflow/paService/rejectRequest",
+                attempt_count=1,
+                business_accepted=True,
+            )
+    class IdentityResolver:
+        def resolve(self, user_id):
+            assert user_id == "LSYM006063"
+            return OaUserIdentity(oa_user_id=6272, oa_login_id=user_id)
+    client = (
+        BeforeSendInterrupt() if interruption == "before_send"
+        else ManualAfterSend() if entry == "manual_review" else http_client
+    )
+    with pytest.raises(KeyboardInterrupt):
+        if entry == "auto_review":
+            _run_oa_auto_review_and_callback(
+                command=command, review_service=CompletedReviewService(),
+                callback_client=client, repository=repository,
+            )
+        else:
+            manual_review_consistency_result(
+                result.task_id, TobaccoManualReviewRequest(decision="REJECT", comment="人工驳回"),
+                _current_user={
+                    "username": "LSYM006063", "external_id": "LSYM006063",
+                    "display_name": "审核员", "provider": "wecom",
+                },
+                repository=repository, callback_client=client,
+                identity_resolver=IdentityResolver(),
+            )
+    pending = repository.result.skill_result["oa_callback"]
+    assert pending["status"] == "PENDING"
+    assert pending["retry"]["attempts_used"] == 1
+    assert len(sent) == (1 if interruption == "after_send" else 0)
+    immutable_payload = pending["request_payload"]
+    if entry == "manual_review":
+        assert immutable_payload != old_payload
+        assert immutable_payload["result"]["data"]["manual_review"]["action"] == "rejected"
+        assert immutable_payload["result"]["data"]["manual_review"]["oa_user_id"] == 6272
+    OaReviewRecoveryScheduler(repository, http_client).run_once()
+    assert len(sent) == (1 if interruption == "after_send" else 0)
+    pending["updated_at"] = "2020-01-01T00:00:00+00:00"
+    OaReviewRecoveryScheduler(repository, http_client).run_once()
+    if entry == "manual_review":
+        assert len(sent) == (1 if interruption == "after_send" else 0)
+        assert repository.result.skill_result["oa_callback"]["status"] == "PENDING"
+        assert repository.result.skill_result["oa_callback"]["retry"]["attempts_used"] == 1
+    else:
+        assert sent[-1] == immutable_payload
+        assert repository.result.skill_result["oa_callback"]["retry"]["attempts_used"] == 2
+        assert repository.result.skill_result["oa_callback"]["business_accepted"] is True
+
+
+def test_initial_callback_does_not_send_when_reservation_cannot_be_saved():
+    command = OaAutoReviewCommand(requestid=584412, store_code="0001", workflow_id=614)
+    class FailingRepository(CallbackRepository):
+        def save(self, result):
+            raise RuntimeError("database unavailable")
+    repository = FailingRepository(_review_result(command))
+    client = CapturingCallbackClient()
+    _run_oa_auto_review_and_callback(
+        command=command, review_service=CompletedReviewService(), repository=repository, callback_client=client,
+    )
+    assert client.payloads == []
+    assert "oa_callback" not in repository.result.skill_result
+
+
+def test_concurrent_explicit_retries_cannot_reset_a_reserved_budget():
+    from app.api.tobacco_license_consistency import _oa_callback_response
+
+    command = OaAutoReviewCommand(requestid=584412, store_code="0001", workflow_id=614)
+    result = _review_result(command)
+    payload = OaAutoReviewCallbackPayload(
+        workflow_id=614, requestid=584412, store_code="0001", result=_oa_callback_response(result),
+    )
+    result.skill_result["oa_callback"] = {"status": "FAILED"}
+    repository = CallbackRepository(result)
+    nested_client = CapturingCallbackClient()
+    class RacingClient:
+        def send_once(self, callback_payload):
+            _, conflict = _deliver_and_record_oa_callback(
+                repository=repository, result=result, callback_payload=payload,
+                callback_client=nested_client, trigger="manual_retry",
+            )
+            assert conflict is not None
+            return OaAutoReviewCallbackDelivery(target="https://oa.test/callback", attempt_count=1, business_accepted=True)
+    _, error = _deliver_and_record_oa_callback(
+        repository=repository, result=result, callback_payload=payload,
+        callback_client=RacingClient(), trigger="manual_retry",
+    )
+    assert error is None
+    assert nested_client.payloads == []
+    assert repository.result.skill_result["oa_callback"]["retry"]["attempts_used"] == 1

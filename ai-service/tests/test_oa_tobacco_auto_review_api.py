@@ -24,6 +24,7 @@ from app.api.tobacco_license_consistency import (
     get_review_repository,
 )
 from app.main import app
+from app.integrations.oa_user_identity import OaUserIdentity
 from app.workflows.tobacco_license_consistency_review.decision import (
     oa_review_decision as _oa_decision,
 )
@@ -72,15 +73,25 @@ class MustNotRun:
         raise AssertionError(f"idempotent request unexpectedly used {name}")
 
 
+class IdentityResolver:
+    def resolve(self, user_id):
+        return OaUserIdentity(oa_user_id=6272, oa_login_id=user_id)
+
+
 class ManualReviewRepository:
     def __init__(self):
         self.call = None
+
+    def save(self, result):
+        self.get_by_task_id = lambda task_id: result if result.task_id == task_id else None
 
     def manual_review_qc_review(self, **kwargs):
         self.call = kwargs
         return {"task_id": kwargs["task_id"], "manual_review_decision": kwargs["decision"]}
 
     def get_by_task_id(self, task_id):
+        if self.call is None:
+            return _result()
         return _result().model_copy(
             update={
                 "status": ReviewStatus.MANUAL_REVIEWED,
@@ -98,7 +109,7 @@ class CapturingCallbackClient:
     def __init__(self):
         self.payloads = []
 
-    def send(self, payload):
+    def send_once(self, payload):
         self.payloads.append(payload)
         return OaAutoReviewCallbackDelivery(
             target="http://oa.example.test/api/bicallback/result",
@@ -110,7 +121,7 @@ class CapturingCallbackClient:
 
 
 class FailingCallbackClient:
-    def send(self, payload):
+    def send_once(self, payload):
         raise RuntimeError("callback unavailable")
 
 
@@ -138,6 +149,7 @@ def test_claim_lost_background_attempt_does_not_send_callback():
         ),
         review_service=ClaimLostReviewService(),
         callback_client=MustNotRun(),
+        repository=MustNotRun(),
     )
 
 
@@ -244,7 +256,7 @@ def test_timeout_callback_can_be_retried_without_changing_review_decision():
     assert audit["business_accepted"] is True
 
 
-def test_manual_callback_retry_reuses_persisted_payload_instead_of_rebuilding():
+def test_manual_action_cannot_be_replayed_through_robot_callback_retry():
     result = _result().model_copy(update={
         "status": ReviewStatus.MANUAL_REVIEWED,
         "needs_manual_review": False,
@@ -277,6 +289,9 @@ def test_manual_callback_retry_reuses_persisted_payload_instead_of_rebuilding():
                             "decision": "pass",
                             "summary": "不可变的原始摘要",
                             "manual_review": {
+                                "status": "COMPLETED",
+                                "action": "approved",
+                                "reviewed_at": None,
                                 "operator_user_id": "original-user",
                                 "operator_name": "原始操作人",
                                 "comment": "原始说明",
@@ -292,21 +307,17 @@ def test_manual_callback_retry_reuses_persisted_payload_instead_of_rebuilding():
     repository.saved.append(result)
     callback_client = CapturingCallbackClient()
 
-    retry_oa_review_callback(
-        result.task_id,
-        _current_user={
-            "username": "retry-user",
-            "display_name": "重试人",
-            "external_id": "retry-user",
-            "provider": "wecom",
-        },
-        repository=repository,
-        callback_client=callback_client,
-    )
-
-    assert callback_client.payloads[0].result["data"]["summary"] == "不可变的原始摘要"
-    assert callback_client.payloads[0].result["data"]["manual_review"]["operator_user_id"] == "original-user"
-    assert repository.saved[-1].skill_result["oa_callback_history"][-1]["retry_operator_user_id"] == "retry-user"
+    with pytest.raises(HTTPException) as failure:
+        retry_oa_review_callback(
+            result.task_id,
+            _current_user={"username": "retry-user"},
+            repository=repository,
+            callback_client=callback_client,
+        )
+    assert failure.value.status_code == 409
+    assert failure.value.detail["code"] == "OA_MANUAL_ACTION_NOT_REPLAYABLE"
+    assert callback_client.payloads == []
+    assert repository.saved == [result]
 
 
 def test_automatic_manual_review_callback_uses_exception_and_keeps_reasons():
@@ -1830,7 +1841,7 @@ def test_request_more_info_remains_manual_review_even_without_failed_rules():
     assert _oa_decision(result) == "manual_review"
 
 
-def test_oa_polling_is_consistent_after_manual_approval():
+def test_oa_polling_cannot_replay_manual_approval():
     result = _result(
         _rule(
             "BUSINESS_TOBACCO_SUBJECT_NAME_MATCH",
@@ -1847,18 +1858,15 @@ def test_oa_polling_is_consistent_after_manual_approval():
     )
     repository = ExistingResultRepository(result)
 
-    response = get_consistency_oa_result(
-        result.task_id,
-        _oa_client={"client": "oa"},
-        repository=repository,
-    )
+    with pytest.raises(HTTPException) as exc_info:
+        get_consistency_oa_result(
+            result.task_id,
+            _oa_client={"client": "oa"},
+            repository=repository,
+        )
 
-    callback = response["data"]["callback"]
-    assert callback["decision"] == "pass"
-    assert callback["review_status"] == "通过"
-    assert callback["needs_manual_review"] is False
-    assert callback["mismatch_count"] == 1
-    assert callback["next_node_review_required"] is False
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["code"] == "OA_MANUAL_ACTION_NOT_REPLAYABLE"
 
 
 def test_oa_polling_redacts_internal_rpa_error_text():
@@ -1950,6 +1958,7 @@ def test_manual_review_is_persisted_through_repository():
         TobaccoManualReviewRequest(decision="APPROVE", comment="证据已人工确认"),
         _current_user={"username": "reviewer", "external_id": "wx-reviewer"},
         repository=repository,
+        identity_resolver=IdentityResolver(),
         callback_client=callback_client,
     )
 
@@ -1993,6 +2002,7 @@ def test_manual_review_preserves_decision_and_exposes_oa_response(
                     reviewer=kwargs["reviewer_id"],
                     operator_user_id=kwargs["reviewer_id"],
                     operator_name=kwargs["reviewer_username"],
+                    oa_user_id=kwargs.get("oa_user_id"),
                 ),
             })
             return {"task_id": kwargs["task_id"], "manual_review_decision": kwargs["decision"]}
@@ -2022,8 +2032,9 @@ def test_manual_review_preserves_decision_and_exposes_oa_response(
     response = manual_review_consistency_result(
         repository.result.task_id,
         TobaccoManualReviewRequest(decision=decision, comment="已人工核对"),
-        _current_user={"username": "wx-reviewer", "display_name": "企微审核员"},
+        _current_user={"username": "wx-reviewer", "external_id": "wx-reviewer", "provider": "wecom", "display_name": "企微审核员"},
         repository=repository,
+        identity_resolver=IdentityResolver(),
         callback_client=HttpOaAutoReviewCallbackClient(callback_url, sleep=lambda _: None),
     )
 
@@ -2081,6 +2092,7 @@ def test_manual_review_callback_carries_operator_identity():
             "provider": "wecom",
         },
         repository=repository,
+        identity_resolver=IdentityResolver(),
         callback_client=callback_client,
     )
 
@@ -2124,6 +2136,7 @@ def test_manual_review_of_oa_timeout_callbacks_final_decision():
         TobaccoManualReviewRequest(decision="REJECT", comment="确认不合规"),
         _current_user={"username": "reviewer", "external_id": "wx-reviewer"},
         repository=repository,
+        identity_resolver=IdentityResolver(),
         callback_client=callback_client,
     )
 
@@ -2185,6 +2198,7 @@ def test_request_more_info_uses_three_state_callback_with_reason():
         ),
         _current_user={"username": "reviewer"},
         repository=repository,
+        identity_resolver=IdentityResolver(),
         callback_client=callback_client,
     )
 

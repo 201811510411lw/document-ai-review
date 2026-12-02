@@ -1,6 +1,7 @@
 import base64
 import logging
 from datetime import datetime
+from functools import lru_cache
 from typing import Any, Literal
 
 import httpx
@@ -10,6 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.api.auth import require_manual_review_user, require_oa_token, require_web_console_user
 from app.core.config import settings
 from app.integrations.mysql_client import MySqlFetchClient, mysql_settings_from_env
+from app.integrations.oa_user_identity import (
+    OaUserIdentityError,
+    OaUserIdentityResolver,
+    create_oa_user_identity_resolver,
+)
 from app.integrations.starrocks.tobacco_license_sources import (
     OA_MYSQL_TOBACCO_SOURCE_TABLES,
     SqlFetchClient,
@@ -32,12 +38,14 @@ from app.repositories.review_result_repository import (
     ManualReviewMutation,
 )
 from app.services.review_service import ReviewService
+from app.services.oa_callback_retry import OaCallbackRetryBudget, callback_retry_budget
 from app.services.oa_auto_review_callback import (
     HttpOaAutoReviewCallbackClient,
     OaAutoReviewCallbackDelivery,
     OaAutoReviewCallbackClient,
     OaAutoReviewCallbackPayload,
 )
+from app.services.oa_workflow_action import HttpOaWorkflowActionClient
 from app.services.oa_tobacco_auto_review import (
     OaAutoReviewCommand,
     OaAutoReviewOutcome,
@@ -205,13 +213,38 @@ def get_oa_auto_review_callback_client() -> OaAutoReviewCallbackClient:
 
 
 def get_oa_manual_review_callback_client() -> OaAutoReviewCallbackClient | None:
-    """Allow the local decision to persist when callback delivery is not configured."""
+    """Robot-result delivery, including explicit retries of automatic reviews."""
     if _oa_callback_configuration_error() is not None:
         return None
     return HttpOaAutoReviewCallbackClient(
         settings.oa_auto_review_callback_url,
         callback_token=settings.oa_auto_review_callback_token,
     )
+
+
+@lru_cache(maxsize=4)
+def _workflow_action_client(base_url: str, app_id: str, public_key: str, secret: str) -> HttpOaWorkflowActionClient:
+    return HttpOaWorkflowActionClient(
+        base_url,
+        app_id=app_id,
+        server_public_key=public_key,
+        server_secret=secret,
+    )
+
+
+def get_oa_manual_workflow_client() -> OaAutoReviewCallbackClient | None:
+    values = (
+        settings.oa_workflow_base_url,
+        settings.oa_workflow_app_id,
+        settings.oa_workflow_server_public_key,
+        settings.oa_workflow_server_secret,
+    )
+    if not all(value.strip() for value in values):
+        return None
+    try:
+        return _workflow_action_client(*values)
+    except ValueError:
+        return None
 
 
 def _oa_callback_configuration_error() -> tuple[str, str] | None:
@@ -610,6 +643,7 @@ def submit_oa_auto_review(
             document_review_service=document_review_service,
         ),
         callback_client=callback_client,
+        repository=repository,
     )
     return {
         "code": 0,
@@ -666,6 +700,7 @@ def _run_oa_auto_review_and_callback(
     command: OaAutoReviewCommand,
     review_service: OaTobaccoAutoReviewService,
     callback_client: OaAutoReviewCallbackClient,
+    repository,
 ) -> None:
     task_id = oa_auto_review_task_id(
         command.workflow_id,
@@ -701,40 +736,19 @@ def _run_oa_auto_review_and_callback(
         store_code=command.store_code,
         result=result,
     )
-    update_callback_state = getattr(review_service, "update_callback_state", None)
-    if update_callback_state is not None:
-        update_callback_state(task_id, status="PENDING")
-    try:
-        delivery = callback_client.send(payload)
-    except Exception as error:
-        callback_state = _oa_callback_state(
-            "FAILED",
-            error=str(error),
-            trigger="auto_review",
-            request_payload=payload,
-            delivery=getattr(error, "delivery", None),
-        )
-        if update_callback_state is not None:
-            update_callback_state(
-                task_id,
-                status="FAILED",
-                error=str(error),
-                callback_state=callback_state,
-            )
-        logger.exception("OA 审核结果回调失败: task_id=%s", task_id)
-    else:
-        callback_state = _oa_callback_state(
-            "SENT",
-            trigger="auto_review",
-            request_payload=payload,
-            delivery=delivery,
-        )
-        if update_callback_state is not None:
-            update_callback_state(
-                task_id,
-                status="SENT",
-                callback_state=callback_state,
-            )
+    persisted = repository.get_by_task_id(task_id)
+    if persisted is None:
+        logger.error("OA 回调未发送，审核结果尚未持久化: task_id=%s", task_id)
+        return
+    _, callback_error = _deliver_and_record_oa_callback(
+        repository=repository,
+        result=persisted,
+        callback_client=callback_client,
+        callback_payload=payload,
+        trigger="auto_review",
+    )
+    if callback_error is not None:
+        logger.error("OA 审核结果回调失败: task_id=%s error=%s", task_id, callback_error)
 
 
 @router.post("/reviews/batch")
@@ -799,8 +813,9 @@ def manual_review_consistency_result(
     _current_user: dict[str, Any] = Depends(require_manual_review_user),
     repository=Depends(get_review_repository),
     callback_client: OaAutoReviewCallbackClient | None = Depends(
-        get_oa_manual_review_callback_client
+        get_oa_manual_workflow_client
     ),
+    identity_resolver: OaUserIdentityResolver = Depends(create_oa_user_identity_resolver),
 ) -> dict[str, Any]:
     decision = {
         "APPROVE": "approved",
@@ -813,6 +828,49 @@ def manual_review_consistency_result(
     reviewer_name = str(
         _current_user.get("display_name") or _current_user.get("username") or ""
     )
+    existing = repository.get_by_task_id(task_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "REVIEW_NOT_FOUND", "message": "比对报告不存在"},
+        )
+    identity_fields: dict[str, int] = {}
+    if (
+        isinstance((existing.skill_result or {}).get("oa_claim"), dict)
+        and existing.manual_review.status.value != "COMPLETED"
+    ):
+        claim = existing.skill_result["oa_claim"]
+        try:
+            valid_claim = (
+                int(claim.get("workflow_id") or 0) > 0
+                and int(claim.get("requestid") or 0) > 0
+                and int(claim.get("submission_version") or 1) > 0
+                and bool(str(claim.get("store_code") or "").strip())
+            )
+        except (TypeError, ValueError):
+            valid_claim = False
+        if not valid_claim:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "OA_IDENTITY_MISSING", "message": "OA 流程标识不完整，请到 OA 处理"},
+            )
+        if callback_client is None:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "OA_WORKFLOW_AUTH_NOT_CONFIGURED",
+                    "message": "OA 人工流程认证未配置，请到 OA 处理",
+                },
+            )
+        if _current_user.get("provider") != "wecom" or not _current_user.get("external_id"):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "OA_WECOM_IDENTITY_REQUIRED",
+                    "message": "请使用企业微信登录后处理 OA 审核任务",
+                },
+            )
+        identity_fields["oa_user_id"] = _resolve_oa_user_id(identity_resolver, reviewer_id)
     try:
         mutation = repository.manual_review_qc_review(
             task_id=task_id,
@@ -821,6 +879,7 @@ def manual_review_consistency_result(
             reviewer_id=reviewer_id,
             reviewer_username=reviewer_name,
             reviewed_at=datetime.now().astimezone(),
+            **identity_fields,
         )
     except ManualReviewAlreadyCompleted as error:
         raise HTTPException(
@@ -893,6 +952,14 @@ def retry_oa_review_callback(
         raise HTTPException(
             status_code=404,
             detail={"code": "REVIEW_NOT_FOUND", "message": "比对结果不存在"},
+        )
+    if payload.manual_review.status.value == "COMPLETED":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "OA_MANUAL_ACTION_NOT_REPLAYABLE",
+                "message": "人工审批或退回不能作为机器人回调重试，请到 OA 核对并处理",
+            },
         )
     skill_result = payload.skill_result if isinstance(payload.skill_result, dict) else {}
     if not isinstance(skill_result.get("oa_claim"), dict):
@@ -981,6 +1048,24 @@ def retry_oa_review_callback(
     return {"status": "SENT", "task_id": task_id, "oa_callback": callback_state}
 
 
+def _resolve_oa_user_id(resolver: OaUserIdentityResolver, wecom_user_id: str) -> int:
+    try:
+        return resolver.resolve(wecom_user_id).oa_user_id
+    except OaUserIdentityError as error:
+        messages = {
+            "missing": "未找到当前审核人对应的 OA 账号，请核对企微账号与 OA 登录名",
+            "ambiguous": "当前审核人匹配到多个 OA 账号，请先修正账号映射",
+            "unavailable": "OA 账号查询暂不可用，请稍后重试",
+        }
+        raise HTTPException(
+            status_code=503 if error.code == "unavailable" else 409,
+            detail={
+                "code": f"OA_USER_IDENTITY_{error.code.upper()}",
+                "message": messages.get(error.code, messages["unavailable"]),
+            },
+        ) from error
+
+
 def _manual_oa_callback_payload(payload: ReviewResult) -> OaAutoReviewCallbackPayload | None:
     """Build a final OA callback only for tasks claimed through the OA flow."""
     skill_result = payload.skill_result if isinstance(payload.skill_result, dict) else {}
@@ -1051,35 +1136,40 @@ def _save_oa_callback_state(
     repository,
     payload: ReviewResult,
     callback_state: dict[str, Any],
-) -> None:
+    *,
+    expected_callback: dict[str, Any] | None = None,
+) -> bool:
+    """Persist before sending; never turn a failed write into permission to send."""
+    expected_manual_review = payload.manual_review.model_dump(mode="json")
     record_state = getattr(repository, "record_oa_callback_state", None)
     if callable(record_state):
-        try:
-            record_state(payload.task_id, callback_state)
-        except Exception:
-            logger.exception("OA 回调状态保存失败: task_id=%s", payload.task_id)
-        return
-    save = getattr(repository, "save", None)
-    if not callable(save):
-        return
-    try:
-        current = repository.get_by_task_id(payload.task_id) or payload
-        skill_result = dict(current.skill_result or {})
-        history = list(skill_result.get("oa_callback_history") or [])
-        history.append(callback_state)
-        save(
-            current.model_copy(
-                update={
-                    "skill_result": {
-                        **skill_result,
-                        "oa_callback": callback_state,
-                        "oa_callback_history": history[-50:],
-                    }
-                }
-            )
-        )
-    except Exception:
-        logger.exception("OA 回调状态保存失败: task_id=%s", payload.task_id)
+        return record_state(
+            payload.task_id, callback_state,
+            expected_callback=expected_callback,
+            expected_manual_review=expected_manual_review,
+        ) is not None
+    current = repository.get_by_task_id(payload.task_id)
+    if current is None or current.manual_review.model_dump(mode="json") != expected_manual_review:
+        return False
+    skill_result = dict(current.skill_result or {})
+    if expected_callback is not None and dict(skill_result.get("oa_callback") or {}) != expected_callback:
+        return False
+    history = list(skill_result.get("oa_callback_history") or [])
+    history.append(callback_state)
+    repository.save(current.model_copy(update={"skill_result": {
+        **skill_result, "oa_callback": callback_state, "oa_callback_history": history[-50:],
+    }}))
+    return True
+
+
+def _callback_matches_manual_review(result: ReviewResult, payload: OaAutoReviewCallbackPayload) -> bool:
+    if result.manual_review.status.value != "COMPLETED":
+        return True
+    stored_manual = (payload.result.get("data") or {}).get("manual_review") or {}
+    current_manual = result.manual_review.model_dump(mode="json")
+    return all(stored_manual.get(key) == current_manual.get(key) for key in (
+        "status", "action", "reviewed_at", "operator_user_id", "oa_user_id",
+    ))
 
 
 def _deliver_and_record_oa_callback(
@@ -1091,10 +1181,35 @@ def _deliver_and_record_oa_callback(
     trigger: str,
     retry_operator: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], Exception | None]:
+    skill_result = dict(result.skill_result or {})
+    expected = dict(skill_result.get("oa_callback") or {})
+    if not _callback_matches_manual_review(result, callback_payload):
+        return expected, RuntimeError("OA callback payload predates the current manual review")
+    if trigger == "auto_review" and expected:
+        return expected, RuntimeError("OA callback already has a persisted delivery cycle")
+    if trigger == "manual_retry" and expected.get("status") == "PENDING":
+        return expected, RuntimeError("OA callback delivery is already pending")
+    budget = (
+        callback_retry_budget(expected, list(skill_result.get("oa_callback_history") or []))
+        if trigger == "recovery" else OaCallbackRetryBudget()
+    )
+    if budget.attempts_used >= budget.max_attempts:
+        return expected, RuntimeError("OA callback automatic retry budget exhausted")
+    reserved = budget.model_copy(update={"attempts_used": budget.attempts_used + 1})
+    pending = _oa_callback_state(
+        "PENDING", trigger=trigger, request_payload=callback_payload, retry_operator=retry_operator,
+    )
+    pending["retry"] = reserved.model_dump(mode="json")
+    try:
+        if not _save_oa_callback_state(repository, result, pending, expected_callback=expected):
+            return expected, RuntimeError("OA callback state changed before delivery")
+    except Exception as error:
+        logger.exception("OA 回调预占保存失败，未发送: task_id=%s", result.task_id)
+        return {**pending, "status": "FAILED", "error": "OA_CALLBACK_STATE_PERSIST_FAILED"}, error
     delivery = None
     callback_error = None
     try:
-        delivery = callback_client.send(callback_payload)
+        delivery = callback_client.send_once(callback_payload)
     except Exception as error:
         callback_error = error
         delivery = getattr(error, "delivery", None)
@@ -1106,7 +1221,15 @@ def _deliver_and_record_oa_callback(
         delivery=delivery,
         retry_operator=retry_operator,
     )
-    _save_oa_callback_state(repository, result, state)
+    state["retry"] = reserved.after_attempt(state, reserved=True).model_dump(mode="json")
+    try:
+        if not _save_oa_callback_state(repository, result, state, expected_callback=pending):
+            current = repository.get_by_task_id(result.task_id)
+            latest = dict((current.skill_result or {}).get("oa_callback") or {}) if current else pending
+            return latest, RuntimeError("OA callback completion superseded by a newer state")
+    except Exception as error:
+        logger.exception("OA 回调结果保存失败，保留预占预算: task_id=%s", result.task_id)
+        return pending, error
     return state, callback_error
 
 
@@ -1128,8 +1251,14 @@ def _oa_callback_state(
         state["trigger"] = trigger
     if request_payload is not None:
         state["request_payload"] = request_payload.model_dump(mode="json")
+        manual = (request_payload.result.get("data") or {}).get("manual_review") or {}
+        if manual.get("status") == "COMPLETED":
+            state["delivery_kind"] = "workflow_action"
+            state["automatic_retry_allowed"] = False
     if delivery is not None:
         state.update(delivery.model_dump(mode="json"))
+    if trigger != "recovery":
+        state["retry"] = OaCallbackRetryBudget().after_attempt(state).model_dump(mode="json")
     if retry_operator:
         state["retry_operator_user_id"] = retry_operator.get("user_id")
         state["retry_operator_name"] = retry_operator.get("name")
@@ -1149,6 +1278,14 @@ def get_consistency_oa_result(
     """
     # 1. 从 review_results 表读取完整 payload
     payload = repository.get_by_task_id(task_id)
+    if payload is not None and payload.manual_review.status.value == "COMPLETED":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "OA_MANUAL_ACTION_NOT_REPLAYABLE",
+                "message": "人工决定通过独立流程接口处理，不能作为机器人审核结果消费",
+            },
+        )
     if payload is None:
         raise HTTPException(
             status_code=404,

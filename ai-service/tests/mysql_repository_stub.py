@@ -144,9 +144,11 @@ class StubMySQLCursor:
                 self.rowcount = 1
             return
         if compact.startswith("update review_results set payload_json"):
-            row = self.storage["review_results"].get(params[1])
+            row = self.storage["review_results"].get(params[-1])
             if row is not None:
                 row["payload_json"] = params[0]
+                if len(params) == 3:
+                    row["created_at"] = params[1]
             return
         if compact.startswith("update review_summary_index set review_status"):
             row = self.storage["review_summary_index"].get(params[-1])
@@ -659,6 +661,7 @@ class StubMySQLConnection:
         self.storage = storage
         self.closed = False
         self.commits = 0
+        self.rollbacks = 0
 
     def cursor(self):
         return StubMySQLCursor(self.storage)
@@ -667,7 +670,7 @@ class StubMySQLConnection:
         self.commits += 1
 
     def rollback(self):
-        return None
+        self.rollbacks += 1
 
     def close(self):
         self.closed = True

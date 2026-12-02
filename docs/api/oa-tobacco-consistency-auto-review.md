@@ -187,12 +187,16 @@ POST /api/v1/tobacco-license-consistency/reviews/{task_id}/manual-review
 和 `REVIEW_NOT_FOUND`。人工处置和 OA 回传重试都要求有效的工作台登录会话；企微用户准入由
 应用可见范围控制，不再校验本应用的 reviewer/admin 名单。未登录或无效会话返回 HTTP `401`。
 操作人身份由服务端会话写入 `operator_user_id`、`operator_name`，请求体不能覆盖。
-同一任务以相同 action/comment/operator 重复提交时幂等返回且不重复回调；其他已完成处置返回
+OA 任务必须使用企微登录身份；后端按企微账号精确匹配 OA `hrmresource.LOGINID`，将唯一的
+`ID` 保存为 `manual_review.oa_user_id`。查询失败或人工流程认证未配置时，不保存人工决定。
+人工通过调用 OA 标准 `submitRequest`，驳回或补件调用 `rejectRequest`，请求头使用
+`appid`、`token` 和 RSA 加密的 OA `userid`，不再发送到机器人 `bicallback`。
+见 [人工流程认证与操作](oa-manual-workflow.md)。
+同一任务以相同 action/comment/operator 重复提交时幂等返回且不重复操作；其他已完成处置返回
 HTTP `409` 和 `MANUAL_REVIEW_ALREADY_COMPLETED`。`REQUEST_MORE_INFO` 结束当前任务，后续应以
 新提交创建新任务。
 
-超时或回调投递异常时，工作台可在不改变审核结论、不重新执行 OCR/RPA 的前提下重发
-当前已持久化结果：
+自动审核的机器人回调投递异常时，工作台可在不重新执行 OCR/RPA 的前提下重发已持久化结果：
 
 ```text
 POST /api/v1/tobacco-license-consistency/reviews/{task_id}/oa-callback
@@ -201,8 +205,9 @@ POST /api/v1/tobacco-license-consistency/reviews/{task_id}/oa-callback
 该接口要求有效的工作台登录会话，不再要求配置角色名单。非 OA 任务返回 HTTP `422` 和
 `OA_IDENTITY_MISSING`；已确认成功的回调或不可重试状态返回 HTTP `409`，投递失败返回 HTTP
 `502` 和 `OA_CALLBACK_FAILED`。重试只使用历史中保存的原始 `request_payload`，不重新执行
-OCR、RPA 或规则，也不改变原始人工操作人；重试发起人单独写入回调审计。只有失败或 HTTP 已送达
-但 OA 业务未确认的回调允许重试。
+OCR、RPA 或规则；重试发起人单独写入回调审计。只有失败或 HTTP 已送达但 OA 业务未确认的
+自动审核回调允许重试。已完成人工决定的任务返回 HTTP `409` 和
+`OA_MANUAL_ACTION_NOT_REPLAYABLE`；标准流程操作不进入机器人回调重试循环，失败或未知时需到 OA 核对处理。
 
 ## 6. 读取 OA 结果载荷
 
@@ -213,6 +218,8 @@ GET /api/v1/tobacco-license-consistency/reviews/{task_id}/oa-result
 该接口从结果库读取一致性 Rule Result 和 RPA 验真结果，返回适合 OA adapter 继续映射的
 `code / message / data.callback` 数据，要求 `X-OA-Token`。它只读取结果，不主动调用 OA，
 也不执行状态流转。
+已完成人工决定的任务返回 HTTP `409` 和 `OA_MANUAL_ACTION_NOT_REPLAYABLE`，避免机器人
+再次消费已经由独立人工流程接口处理的决定。
 
 综合语义：
 
@@ -241,6 +248,6 @@ GET /api/tobacco/reports/{task_id}
 ## 8. 当前边界
 
 - 没有独立的烟草一致性详情 V1 路由；详情由 Web Console 报告接口提供。
-- OA 专用入口立即返回 `processing`；领域结果和轮询保持四态，向当前三态 OA 接收端回调 `pass`、`reject` 或 `exception`。自动产生的 `manual_review` 映射为带 `REVIEW_REQUIRES_MANUAL_REVIEW` 的非重试 transport `exception`，并携带 `review_decision=manual_review`、`next_node_review_required=true`，由 OA 进入专用人工审批节点；人工明确要求补件时同样使用非重试 `exception`，但设置 `next_node_review_required=false`。
+- OA 专用入口立即返回 `processing`；自动审核领域结果和轮询保持四态，向当前三态 OA 接收端回调 `pass`、`reject` 或 `exception`。自动产生的 `manual_review` 映射为带 `REVIEW_REQUIRES_MANUAL_REVIEW` 的非重试 transport `exception`，并携带 `review_decision=manual_review`、`next_node_review_required=true`，由 OA 进入专用人工审批节点。人工决定使用独立流程接口，不参与机器人回调或轮询。
 - OA callback 在兼容期内保留完整 `rule_results`，并为失败规则补充非空 `suggestion`；OA 使用 `reject_reason_text` 或 `manual_review_reason_text` 写入流转意见，并从原因项的 `suggestion` 展示处理建议。这些面向申请人的文本统一由业务建议生成，内部子审核状态和证据诊断只保留在完整规则结果中。
 - 后台任务为进程内任务，不是持久化队列；Pod 重启后的结果恢复依赖 `oa-result` 轮询。

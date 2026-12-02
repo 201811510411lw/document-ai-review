@@ -29,10 +29,15 @@ class MySqlFetchClient:
         self.source_tables = dict(source_tables or {})
         self._connection = None
 
-    def fetch_all(self, sql: str) -> list[dict[str, Any]]:
+    def fetch_all(
+        self, sql: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
         connection = self._connect()
         with connection.cursor() as cursor:
-            cursor.execute(sql)
+            if params is None:
+                cursor.execute(sql)
+            else:
+                cursor.execute(sql, params)
             return list(cursor.fetchall())
 
     def close(self) -> None:

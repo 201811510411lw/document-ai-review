@@ -4,9 +4,11 @@ from app.integrations.mysql_client import MySqlFetchClient, MySqlSettings
 class StubCursor:
     def __init__(self):
         self.executed_sql = None
+        self.executed_params = None
 
-    def execute(self, sql):
+    def execute(self, sql, params=None):
         self.executed_sql = sql
+        self.executed_params = params
 
     def fetchall(self):
         return [{"uuid": "cert-business-001"}]
@@ -77,6 +79,17 @@ def test_mysql_fetch_client_keeps_source_table_mapping():
     )
 
     assert client.source_tables == tables
+
+
+def test_mysql_fetch_client_binds_identity_lookup_parameter(monkeypatch):
+    connection = StubConnection()
+    monkeypatch.setattr("app.integrations.mysql_client.pymysql.connect", lambda **kwargs: connection)
+    client = MySqlFetchClient(MySqlSettings(host="localhost", port=3306, user="demo", password="secret"))
+    sql = "SELECT ID FROM hrmresource WHERE BINARY LOGINID = BINARY %s LIMIT 2"
+    client.fetch_all(sql, ("LSYM006063",))
+    assert connection.cursor_obj.executed_sql == sql
+    assert connection.cursor_obj.executed_params == ("LSYM006063",)
+    client.close()
 
 
 def test_mysql_fetch_client_reuses_open_connection(monkeypatch):
