@@ -234,10 +234,10 @@ def _workflow_action_client(base_url: str, app_id: str, public_key: str, secret:
 
 def get_oa_manual_workflow_client() -> OaAutoReviewCallbackClient | None:
     values = (
-        settings.oa_workflow_base_url,
-        settings.oa_workflow_app_id,
-        settings.oa_workflow_server_public_key,
-        settings.oa_workflow_server_secret,
+        settings.oa_base_url,
+        settings.oa_appid,
+        settings.oa_spk,
+        settings.oa_secret,
     )
     if not all(value.strip() for value in values):
         return None

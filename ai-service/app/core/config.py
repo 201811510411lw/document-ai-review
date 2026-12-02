@@ -198,8 +198,6 @@ CONFIG_KEY_PATHS = {
     "OA_AUTO_REVIEW_TOKEN": ("oa_auto_review", "token"),
     "OA_AUTO_REVIEW_CALLBACK_URL": ("oa_auto_review", "callback_url"),
     "OA_AUTO_REVIEW_CALLBACK_TOKEN": ("oa_auto_review", "callback_token"),
-    "OA_WORKFLOW_BASE_URL": ("oa_workflow", "base_url"),
-    "OA_WORKFLOW_APP_ID": ("oa_workflow", "app_id"),
     "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL": (
         "oa_auto_review",
         "tobacco_license_qwen_ocr_model",
@@ -246,8 +244,6 @@ SECRET_ENV_KEYS = {
     "WEB_CONSOLE_AUTH_PASSWORD",
     "OA_AUTO_REVIEW_TOKEN",
     "OA_AUTO_REVIEW_CALLBACK_TOKEN",
-    "OA_WORKFLOW_SERVER_PUBLIC_KEY",
-    "OA_WORKFLOW_SERVER_SECRET",
     "OA_SPK",
     "OA_SECRET",
     "WECOM_REVIEWER_USER_IDS",
@@ -258,8 +254,8 @@ SECRET_ENV_KEYS = {
     "RPA_YINDAO_ACCESS_KEY_SECRET",
 }
 
-OA_LEGACY_DOTENV_KEYS = {"OA_BASE_URL", "OA_APPID"}
-PROJECT_ENV_KEYS = set(CONFIG_KEY_PATHS) | SECRET_ENV_KEYS | OA_LEGACY_DOTENV_KEYS
+OA_DOTENV_KEYS = {"OA_BASE_URL", "OA_APPID"}
+PROJECT_ENV_KEYS = set(CONFIG_KEY_PATHS) | SECRET_ENV_KEYS | OA_DOTENV_KEYS
 CONFIG_FILE_ENV_KEY = "DOCUMENT_AI_REVIEW_CONFIG_FILE"
 
 
@@ -289,16 +285,8 @@ def _load_secret_env_values(path: Path) -> dict[str, str]:
     return {
         key: value or ""
         for key, value in dotenv_values(path).items()
-        if key in SECRET_ENV_KEYS | OA_LEGACY_DOTENV_KEYS and value is not None
+        if key in SECRET_ENV_KEYS | OA_DOTENV_KEYS and value is not None
     }
-
-
-def _oa_workflow_value(canonical_key: str, legacy_key: str) -> str:
-    canonical = os.environ.get(canonical_key, "")
-    if canonical.strip():
-        return canonical
-    legacy = os.environ.get(legacy_key, "")
-    return legacy if legacy.strip() else ""
 
 
 def load_yaml_config_values(path: Path) -> dict[str, str]:
@@ -359,18 +347,10 @@ class Settings(BaseModel):
         os.environ.get("WEB_CONSOLE_AUTH_TOKEN_TTL_SECONDS", "28800")
     )
     oa_auto_review_token: str = os.environ.get("OA_AUTO_REVIEW_TOKEN", "")
-    oa_workflow_base_url: str = Field(
-        default_factory=lambda: _oa_workflow_value("OA_WORKFLOW_BASE_URL", "OA_BASE_URL")
-    )
-    oa_workflow_app_id: str = Field(
-        default_factory=lambda: _oa_workflow_value("OA_WORKFLOW_APP_ID", "OA_APPID")
-    )
-    oa_workflow_server_public_key: str = Field(
-        default_factory=lambda: _oa_workflow_value("OA_WORKFLOW_SERVER_PUBLIC_KEY", "OA_SPK")
-    )
-    oa_workflow_server_secret: str = Field(
-        default_factory=lambda: _oa_workflow_value("OA_WORKFLOW_SERVER_SECRET", "OA_SECRET")
-    )
+    oa_base_url: str = Field(default_factory=lambda: os.environ.get("OA_BASE_URL", ""))
+    oa_appid: str = Field(default_factory=lambda: os.environ.get("OA_APPID", ""))
+    oa_spk: str = Field(default_factory=lambda: os.environ.get("OA_SPK", ""))
+    oa_secret: str = Field(default_factory=lambda: os.environ.get("OA_SECRET", ""))
     oa_auto_review_callback_url: str = os.environ.get(
         "OA_AUTO_REVIEW_CALLBACK_URL", ""
     )

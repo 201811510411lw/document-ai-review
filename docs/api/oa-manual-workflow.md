@@ -22,7 +22,7 @@ LIMIT 2;
 
 ## 独立认证
 
-现有 `.env` 可直接使用：
+人工流程认证只使用以下四个配置名。本地从 `.env` 读取，部署时从 Secret 注入同名环境变量：
 
 ```dotenv
 OA_BASE_URL=https://oa.example.com
@@ -31,25 +31,8 @@ OA_SPK=<注册返回的 spk>
 OA_SECRET=<同一次注册返回的 secrit 或 secret>
 ```
 
-地址和 AppID 也可使用 YAML 配置：
-
-```yaml
-oa_workflow:
-  base_url: https://oa.example.com
-  app_id: "<OA 发放的许可证号码>"
-```
-
-注册返回值放在受控 `.env` 或部署 Secret 中，也支持以下名称：
-
-```dotenv
-OA_WORKFLOW_SERVER_PUBLIC_KEY=<注册返回的 spk>
-OA_WORKFLOW_SERVER_SECRET=<注册返回的 secrit 或 secret>
-```
-
-`app_id` 也可由 `OA_WORKFLOW_APP_ID` 提供；`OA_WORKFLOW_BASE_URL` 可提供服务地址。
-按字段选择非空的 `OA_WORKFLOW_*` 值（包括从 YAML 加载的值），缺失或空白时依次回退到
-`OA_BASE_URL`、`OA_APPID`、`OA_SPK`、`OA_SECRET` 对应的兼容名称。进程环境仍优先于
-配置文件中的同名项；SPK 与 Secret 必须使用同一次注册返回的配套值。
+进程环境优先于本地 `.env` 中的同名项。认证配置不从 YAML 读取，也不使用另一组配置别名。
+SPK 与 Secret 必须使用同一个 OA 环境、同一个 AppID、同一次注册返回的配套值。
 应用不自动调用 `regist`。管理员应先完成许可配置与一次注册并保存返回值，避免重复注册更新密钥。
 这些配置与 `OA_AUTO_REVIEW_TOKEN`、`OA_AUTO_REVIEW_CALLBACK_TOKEN` 无关。
 
@@ -59,6 +42,21 @@ OA_WORKFLOW_SERVER_SECRET=<注册返回的 secrit 或 secret>
 无需手工配置固定 `OA_TOKEN`；后端使用 Secret 动态获取并刷新 Token。固定 `OA_USER_ID`
 不参与人工操作人的身份选择，操作人仍由当前企微会话映射。
 配置不完整或公钥无效时返回 `OA_WORKFLOW_AUTH_NOT_CONFIGURED`，不保存新的人工决定。
+
+## Kubernetes 配置注入
+
+当前服务在 `ds-api` 命名空间，通过 `envFrom` 引用 `document-ai-review-secret`：
+
+```yaml
+envFrom:
+  - secretRef:
+      name: document-ai-review-secret
+```
+
+该 Secret 需要包含 `OA_BASE_URL`、`OA_APPID`、`OA_SPK`、`OA_SECRET` 四项。
+`document-ai-review-config` 挂载的 `app.yaml` 不承担人工流程认证配置。
+本地 `.env` 不会自动同步到集群；不同环境的 AppID、SPK 和 Secret 不可混用。
+Secret 通过环境变量注入时，更新 Secret 不会刷新已运行进程，需要重新创建 Pod 才能加载新值。
 
 ## 流程操作
 

@@ -95,11 +95,7 @@ web_console_auth:
   username: reviewer
 
 # 人工审批使用独立的 OA 标准流程 API，不使用机器人 callback_url。
-# 注册返回的 SPK/Secret 放入 .env 的 OA_SPK / OA_SECRET；也兼容优先级更高的 OA_WORKFLOW_SERVER_PUBLIC_KEY / OA_WORKFLOW_SERVER_SECRET。
-# 已有 .env 的 OA_BASE_URL / OA_APPID 可直接使用；以下非空值会优先于兼容名称。
-oa_workflow:
-  base_url: ""
-  app_id: ""
+# OA_BASE_URL、OA_APPID、OA_SPK、OA_SECRET 统一从 .env 或部署 Secret 注入，不放在本文件。
 
 # OA 自动审核入站密钥放在 .env 的 OA_AUTO_REVIEW_TOKEN。仅当 OA 接收端启用鉴权时，
 # 才在 .env 配置 OA_AUTO_REVIEW_CALLBACK_TOKEN；两者不复用，也不提交到配置文件。
