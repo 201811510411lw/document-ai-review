@@ -6,6 +6,7 @@ import pytest
 from app.core.config import (
     CONFIG_FILE_ENV_KEY,
     PROJECT_ENV_KEYS,
+    Settings,
     load_local_env,
     load_yaml_config_values,
 )
@@ -179,6 +180,141 @@ def test_load_yaml_config_values_rejects_non_mapping(tmp_path):
 
     with pytest.raises(RuntimeError):
         load_yaml_config_values(config_path)
+
+
+def test_oa_legacy_dotenv_values_reach_settings(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text(
+        "OA_BASE_URL=https://legacy.example.test\n"
+        "OA_APPID=legacy-app\n"
+        "OA_SPK=legacy-public-key\n"
+        "OA_SECRET=legacy-secret\n"
+        "OPENAI_BASE_URL=https://ignored.example.test\n",
+        encoding="utf-8",
+    )
+    _clear_project_env(monkeypatch)
+
+    load_local_env(tmp_path)
+    configured = Settings()
+
+    assert configured.oa_workflow_base_url == "https://legacy.example.test"
+    assert configured.oa_workflow_app_id == "legacy-app"
+    assert configured.oa_workflow_server_public_key == "legacy-public-key"
+    assert configured.oa_workflow_server_secret == "legacy-secret"
+    assert "OPENAI_BASE_URL" not in os.environ
+
+
+def test_oa_canonical_values_win_with_mixed_sources_and_blank_fallback(
+    tmp_path, monkeypatch
+):
+    config_dir = tmp_path / "app-config"
+    config_dir.mkdir()
+    (config_dir / "app.yaml").write_text(
+        "oa_workflow:\n  base_url: https://yaml.example.test\n  app_id: yaml-app\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "OA_BASE_URL=https://legacy.example.test\n"
+        "OA_APPID=legacy-app\n"
+        "OA_SPK=legacy-public-key\n"
+        "OA_SECRET=legacy-secret\n"
+        "OA_WORKFLOW_SERVER_PUBLIC_KEY=canonical-public-key\n"
+        "OA_WORKFLOW_SERVER_SECRET=   \n",
+        encoding="utf-8",
+    )
+    _clear_project_env(monkeypatch)
+
+    load_local_env(tmp_path)
+    configured = Settings()
+
+    assert configured.oa_workflow_base_url == "https://yaml.example.test"
+    assert configured.oa_workflow_app_id == "yaml-app"
+    assert configured.oa_workflow_server_public_key == "canonical-public-key"
+    assert configured.oa_workflow_server_secret == "legacy-secret"
+
+
+def test_oa_nonblank_canonical_shell_values_win_for_all_fields(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text(
+        "OA_BASE_URL=https://legacy.example.test\n"
+        "OA_APPID=legacy-app\n"
+        "OA_SPK=legacy-public-key\n"
+        "OA_SECRET=legacy-secret\n",
+        encoding="utf-8",
+    )
+    _clear_project_env(monkeypatch)
+    monkeypatch.setenv("OA_WORKFLOW_BASE_URL", "https://canonical.example.test")
+    monkeypatch.setenv("OA_WORKFLOW_APP_ID", "canonical-app")
+    monkeypatch.setenv("OA_WORKFLOW_SERVER_PUBLIC_KEY", "canonical-public-key")
+    monkeypatch.setenv("OA_WORKFLOW_SERVER_SECRET", "canonical-secret")
+
+    load_local_env(tmp_path)
+    configured = Settings()
+
+    assert configured.oa_workflow_base_url == "https://canonical.example.test"
+    assert configured.oa_workflow_app_id == "canonical-app"
+    assert configured.oa_workflow_server_public_key == "canonical-public-key"
+    assert configured.oa_workflow_server_secret == "canonical-secret"
+
+
+def test_oa_blank_yaml_values_fall_back_to_legacy_dotenv(tmp_path, monkeypatch):
+    config_dir = tmp_path / "app-config"
+    config_dir.mkdir()
+    (config_dir / "app.yaml").write_text(
+        "oa_workflow:\n  base_url: '  '\n  app_id: ''\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "OA_BASE_URL=https://legacy.example.test\nOA_APPID=legacy-app\n",
+        encoding="utf-8",
+    )
+    _clear_project_env(monkeypatch)
+
+    load_local_env(tmp_path)
+    configured = Settings()
+
+    assert configured.oa_workflow_base_url == "https://legacy.example.test"
+    assert configured.oa_workflow_app_id == "legacy-app"
+
+
+def test_oa_shell_values_override_dotenv_and_blank_canonical_values_fall_back(
+    tmp_path, monkeypatch
+):
+    (tmp_path / ".env").write_text(
+        "OA_BASE_URL=https://dotenv.example.test\n"
+        "OA_APPID=dotenv-app\n"
+        "OA_SPK=dotenv-public-key\n"
+        "OA_SECRET=dotenv-secret\n",
+        encoding="utf-8",
+    )
+    _clear_project_env(monkeypatch)
+    monkeypatch.setenv("OA_BASE_URL", "https://shell.example.test")
+    monkeypatch.setenv("OA_APPID", "shell-app")
+    monkeypatch.setenv("OA_SPK", "shell-public-key")
+    monkeypatch.setenv("OA_SECRET", "shell-secret")
+    monkeypatch.setenv("OA_WORKFLOW_BASE_URL", "   ")
+    monkeypatch.setenv("OA_WORKFLOW_APP_ID", "")
+    monkeypatch.setenv("OA_WORKFLOW_SERVER_PUBLIC_KEY", "")
+    monkeypatch.setenv("OA_WORKFLOW_SERVER_SECRET", "  ")
+
+    load_local_env(tmp_path)
+    configured = Settings()
+
+    assert configured.oa_workflow_base_url == "https://shell.example.test"
+    assert configured.oa_workflow_app_id == "shell-app"
+    assert configured.oa_workflow_server_public_key == "shell-public-key"
+    assert configured.oa_workflow_server_secret == "shell-secret"
+
+
+def test_oa_token_does_not_replace_missing_server_secret(tmp_path, monkeypatch):
+    _clear_project_env(monkeypatch)
+    monkeypatch.setenv("OA_TOKEN", "temporary-token")
+    monkeypatch.setenv("OA_BASE_URL", "https://legacy.example.test")
+    monkeypatch.setenv("OA_APPID", "legacy-app")
+    monkeypatch.setenv("OA_SPK", "legacy-public-key")
+
+    load_local_env(tmp_path)
+    configured = Settings()
+
+    assert configured.oa_workflow_server_secret == ""
 
 
 def _clear_project_env(monkeypatch):

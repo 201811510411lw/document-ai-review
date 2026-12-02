@@ -22,7 +22,16 @@ LIMIT 2;
 
 ## 独立认证
 
-配置示例：
+现有 `.env` 可直接使用：
+
+```dotenv
+OA_BASE_URL=https://oa.example.com
+OA_APPID=<OA 发放的许可证号码>
+OA_SPK=<注册返回的 spk>
+OA_SECRET=<同一次注册返回的 secrit 或 secret>
+```
+
+地址和 AppID 也可使用 YAML 配置：
 
 ```yaml
 oa_workflow:
@@ -30,7 +39,7 @@ oa_workflow:
   app_id: "<OA 发放的许可证号码>"
 ```
 
-注册返回值放在受控 `.env` 或部署 Secret 中：
+注册返回值放在受控 `.env` 或部署 Secret 中，也支持以下名称：
 
 ```dotenv
 OA_WORKFLOW_SERVER_PUBLIC_KEY=<注册返回的 spk>
@@ -38,12 +47,17 @@ OA_WORKFLOW_SERVER_SECRET=<注册返回的 secrit 或 secret>
 ```
 
 `app_id` 也可由 `OA_WORKFLOW_APP_ID` 提供；`OA_WORKFLOW_BASE_URL` 可提供服务地址。
+按字段选择非空的 `OA_WORKFLOW_*` 值（包括从 YAML 加载的值），缺失或空白时依次回退到
+`OA_BASE_URL`、`OA_APPID`、`OA_SPK`、`OA_SECRET` 对应的兼容名称。进程环境仍优先于
+配置文件中的同名项；SPK 与 Secret 必须使用同一次注册返回的配套值。
 应用不自动调用 `regist`。管理员应先完成许可配置与一次注册并保存返回值，避免重复注册更新密钥。
 这些配置与 `OA_AUTO_REVIEW_TOKEN`、`OA_AUTO_REVIEW_CALLBACK_TOKEN` 无关。
 
 使用 SPK 对 Secret 做 RSA/PKCS1v15 加密及 Base64 编码，通过
 `POST /api/ec/dev/auth/applytoken` 申请短期 Token。Token 按客户端实例加锁缓存，过期前刷新。
 流程请求头为 `appid`、`token`、用同一 SPK 加密的 OA 数字 `userid`；不携带浏览器 Cookie。
+无需手工配置固定 `OA_TOKEN`；后端使用 Secret 动态获取并刷新 Token。固定 `OA_USER_ID`
+不参与人工操作人的身份选择，操作人仍由当前企微会话映射。
 配置不完整或公钥无效时返回 `OA_WORKFLOW_AUTH_NOT_CONFIGURED`，不保存新的人工决定。
 
 ## 流程操作
