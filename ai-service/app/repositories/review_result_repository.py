@@ -10,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 
 from app.integrations.mysql_client import MySqlSettings, mysql_settings_from_env
 from app.models import AuditEvent, ManualReview, ManualReviewStatus, ReviewResult, ReviewStatus
+from app.repositories.rpa_dispatch import DispatchStore
 from app.services.validation_service import compute_match_ratio, compute_validation_fields
 from app.services.wecom_notifications import notification_details_json
 
@@ -113,6 +114,10 @@ class MySQLReviewResultRepository:
         self._pool: LifoQueue = LifoQueue(maxsize=self._pool_size)
         self._pool_lock = Lock()
         self._open_connections = 0
+
+    def dispatch_store(self) -> DispatchStore:
+        self._ensure_schema_once()
+        return DispatchStore(self._connect)
 
     def save(self, review_result: ReviewResult) -> None:
         self._ensure_schema_once()
@@ -1775,6 +1780,7 @@ class MySQLReviewResultRepository:
     def _ensure_schema(self) -> None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
+                DispatchStore.ensure_schema(cursor)
                 cursor.execute(
                     """
                     CREATE TABLE IF NOT EXISTS review_results (

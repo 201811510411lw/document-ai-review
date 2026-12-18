@@ -1,31 +1,47 @@
 """影刀 RPA 验真服务：通过影刀开放平台 OpenAPI 触发烟草证官网真伪核验。"""
 
-import logging
+import os
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
+from app.core.config import settings
 from app.models.rpa import (
-    RpaJobRecord,
+    DispatchAttempt,
     RpaVerificationResult,
     RpaVerificationStatus,
     YindaoCallbackPayload,
     YindaoJobStatus,
+    masked_account,
 )
+from app.repositories.rpa_dispatch import DispatchStore
+from app.services.rpa_dispatch import RpaDispatcher, StartRefused
 
-logger = logging.getLogger(__name__)
 
 # 影刀开放平台 API 路径（可按实际部署环境调整）
 TOKEN_PATH = "/oapi/token/v2/token/create"
 START_JOB_PATH = "/oapi/dispatch/v2/job/start"
+LIST_CLIENTS_PATH = "/oapi/dispatch/v2/client/list"
+STOP_JOB_PATH = "/oapi/dispatch/v2/job/stop"
 QUERY_JOB_PATH = "/oapi/dispatch/v2/job/query"
+
+
+def _http_timeout(deadline: float | None, limit: int = 10) -> float:
+    if deadline is None:
+        return limit
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return min(limit, remaining)
 
 
 def _unwrap_yindao_response(
     payload: Any,
     operation: str,
+    *, starting: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise RuntimeError(f"{operation}响应格式错误: 预期 JSON 对象")
@@ -35,7 +51,8 @@ def _unwrap_yindao_response(
         message = payload.get("message") or payload.get("msg") or "未知错误"
         request_id = payload.get("requestId")
         request_suffix = f" (requestId={request_id})" if request_id else ""
-        raise RuntimeError(
+        error = StartRefused if starting and not payload.get("data") and not payload.get("jobUuid") else RuntimeError
+        raise error(
             f"{operation}返回失败 (code={code}): {message}{request_suffix}"
         )
 
@@ -71,6 +88,8 @@ class YindaoRpaClient:
         run_timeout_seconds: int = 300,
         wait_timeout_seconds: int = 600,
         poll_interval: float = 3.0,
+        account_names: tuple[str, ...] = (),
+        store: DispatchStore | None = None,
     ) -> None:
         if run_timeout_seconds < 60:
             raise ValueError("影刀 RPA runTimeout 不能小于 60 秒")
@@ -78,10 +97,12 @@ class YindaoRpaClient:
         self._access_key_id = access_key_id
         self._access_key_secret = access_key_secret
         self._robot_uuid = robot_uuid
+        self._accounts = account_names
+        self._store = store
         self._account_name = account_name
         self._group_uuid = robot_client_group_uuid
         self._run_timeout = run_timeout_seconds
-        self._wait_timeout = wait_timeout_seconds
+        self._wait_timeout = 60 if account_names else wait_timeout_seconds
         self._poll_interval = poll_interval
 
     # ------------------------------------------------------------------
@@ -89,41 +110,11 @@ class YindaoRpaClient:
     # ------------------------------------------------------------------
 
     def verify(
-        self,
-        certificate_no: str,
-        store_name: str,
-        requestid: str = "",
+        self, certificate_no: str, store_name: str, requestid: str = "", *, task_id: str = "",
+        persist: Callable[[RpaVerificationResult], None] | None = None,
     ) -> RpaVerificationResult:
-        """触发影刀 RPA 并轮询等待结果（同步调用）。"""
-        try:
-            token = self._get_token()
-        except Exception as exc:
-            return self._error_result(certificate_no, f"获取影刀 token 失败: {exc}")
-
-        try:
-            job_uuid = self._start_job(token, certificate_no, store_name, requestid)
-        except Exception as exc:
-            return self._error_result(certificate_no, f"触发影刀 RPA 失败: {exc}")
-
-        try:
-            raw = self._poll_job(job_uuid, timeout=self._run_timeout)
-        except TimeoutError:
-            return self._error_result(
-                certificate_no,
-                f"影刀 RPA 执行超时（{self._run_timeout}s）",
-                raw_response={"jobUuid": job_uuid},
-            )
-        except Exception as exc:
-            return self._error_result(
-                certificate_no,
-                f"查询影刀 RPA 结果失败: {exc}",
-                raw_response={"jobUuid": job_uuid},
-            )
-
-        # 确保 raw_response 中包含 jobUuid，供回调匹配使用
-        if isinstance(raw, dict) and "jobUuid" not in raw:
-            raw["jobUuid"] = job_uuid
-        return self._map_result(certificate_no, job_uuid, raw)
+        dispatcher = RpaDispatcher(self, self._accounts, self._store, self._poll_interval)
+        return dispatcher.verify(task_id, certificate_no, store_name, requestid, persist)
 
     def parse_callback(
         self,
@@ -148,7 +139,7 @@ class YindaoRpaClient:
     # 内部方法
     # ------------------------------------------------------------------
 
-    def _get_token(self) -> str:
+    def _get_token(self, *, deadline: float | None = None) -> str:
         """获取影刀 access_token。"""
         url = f"{self._base_url}{TOKEN_PATH}"
         resp = httpx.get(
@@ -157,12 +148,12 @@ class YindaoRpaClient:
                 "accessKeyId": self._access_key_id,
                 "accessKeySecret": self._access_key_secret,
             },
-            timeout=10,
+            timeout=_http_timeout(deadline),
         )
         resp.raise_for_status()
         body = resp.json()
         if not body.get("success"):
-            raise RuntimeError(f"影刀 token 接口返回失败: {body}")
+            raise RuntimeError("影刀 token 接口返回失败")
         token: str = body["data"]["accessToken"]
         return token
 
@@ -172,6 +163,9 @@ class YindaoRpaClient:
         certificate_no: str,
         store_name: str,
         requestid: str = "",
+        *,
+        attempt: DispatchAttempt | None = None,
+        deadline: float | None = None,
     ) -> str:
         """触发影刀 RPA 流程，返回 jobUuid。"""
         url = f"{self._base_url}{START_JOB_PATH}"
@@ -189,9 +183,13 @@ class YindaoRpaClient:
             "runTimeout": self._run_timeout,
             "priority": "middle",
         }
-        if self._account_name:
+        if attempt:
+            body["idempotentUuid"] = attempt.idempotent_uuid
+        if self._accounts and attempt:
+            body["accountName"] = attempt.account_name
+        elif self._account_name:
             body["accountName"] = self._account_name
-        if self._group_uuid:
+        elif self._group_uuid:
             body["robotClientGroupUuid"] = self._group_uuid
 
         resp = httpx.post(
@@ -201,54 +199,55 @@ class YindaoRpaClient:
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
             },
-            timeout=15,
+            timeout=_http_timeout(deadline, 15),
         )
         resp.raise_for_status()
-        result = _unwrap_yindao_response(resp.json(), "影刀启动接口")
+        result = _unwrap_yindao_response(resp.json(), "影刀启动接口", starting=True)
         job_uuid = result.get("jobUuid")
         if not isinstance(job_uuid, str) or not job_uuid.strip():
             raise RuntimeError("影刀启动接口响应缺少 data.jobUuid")
         return job_uuid
 
-    def _query_job(self, token: str, job_uuid: str) -> dict[str, Any]:
+    def _query_job(self, token: str, job_uuid: str, *, deadline: float | None = None) -> dict[str, Any]:
         """查询影刀任务状态。"""
         url = f"{self._base_url}{QUERY_JOB_PATH}"
         resp = httpx.post(
             url,
             json={"jobUuid": job_uuid},
             headers={"Authorization": f"Bearer {token}"},
-            timeout=10,
+            timeout=_http_timeout(deadline),
         )
         resp.raise_for_status()
         return _unwrap_yindao_response(resp.json(), "影刀查询接口")
 
-    def _poll_job(self, job_uuid: str, timeout: int) -> dict[str, Any]:
-        """轮询等待影刀任务完成，返回最终结果。"""
-        token = self._get_token()
-        deadline = time.time() + timeout
-        last_raw: dict[str, Any] = {}
-        while time.time() < deadline:
-            try:
-                raw = self._query_job(token, job_uuid)
-                last_raw = raw
-            except Exception as exc:
-                logger.warning("影刀查询失败（继续轮询）: %s", exc)
-                time.sleep(self._poll_interval)
-                continue
+    def _idle_accounts(self, token: str, deadline: float) -> set[str]:
+        idle = set()
+        page = 1
+        while time.monotonic() < deadline:
+            resp = httpx.post(
+                self._base_url + LIST_CLIENTS_PATH,
+                json={"page": page, "size": 50, "status": "idle"},
+                headers={"Authorization": f"Bearer {token}"}, timeout=_http_timeout(deadline),
+            )
+            resp.raise_for_status()
+            body = resp.json()
+            if body.get("success") is not True or not isinstance(body.get("data"), list):
+                raise RuntimeError("影刀机器人列表查询失败")
+            idle.update(row["robotClientName"] for row in body["data"] if row.get("status") == "idle")
+            if page >= int((body.get("page") or {}).get("pages", 1)):
+                break
+            page += 1
+        return idle
 
-            status_str = raw.get("status", "")
-            try:
-                yindao_status = YindaoJobStatus(status_str)
-            except ValueError:
-                yindao_status = YindaoJobStatus.RUNNING
-
-            if yindao_status.is_terminal:
-                return raw
-
-            time.sleep(self._poll_interval)
-
-        # 超时
-        raise TimeoutError(f"影刀任务 {job_uuid} 超时（{timeout}s）")
+    def _stop_job(self, token: str, job_uuid: str, *, deadline: float) -> None:
+        resp = httpx.post(
+            self._base_url + STOP_JOB_PATH,
+            json={"jobUuid": job_uuid},
+            headers={"Authorization": f"Bearer {token}"}, timeout=_http_timeout(deadline),
+        )
+        resp.raise_for_status()
+        if resp.json().get("success") is not True:
+            raise RuntimeError("影刀停止请求未确认")
 
     def _map_result(
         self,
@@ -257,6 +256,8 @@ class YindaoRpaClient:
         raw: dict[str, Any],
     ) -> RpaVerificationResult:
         """将影刀查询结果映射为内部结果。"""
+        if raw.get("robotClientName"):
+            raw = {**raw, "robotClientName": masked_account(raw["robotClientName"])}
         status_str = raw.get("status", "")
         yindao_status = YindaoJobStatus(status_str) if status_str else None
 
@@ -288,7 +289,7 @@ class YindaoRpaClient:
         callback = YindaoCallbackPayload(
             jobUuid=job_uuid,
             status=status_str,
-            msg=raw.get("msg", ""),
+            msg=raw.get("remark") or raw.get("msg") or "",
             startTime=raw.get("startTime"),
             endTime=raw.get("endTime"),
             screenshotUrl=raw.get("screenshotUrl"),
@@ -324,6 +325,10 @@ class YindaoRpaClient:
             vs = callback.verify_status
             if vs == "AUTHENTIC":
                 return RpaVerificationStatus.AUTHENTIC
+            if vs == "FAILED":
+                if callback.parameter_result is False and not callback.response_id:
+                    return RpaVerificationStatus.ERROR
+                return RpaVerificationStatus.FAILED
             if vs == "SUSPECTED":
                 return RpaVerificationStatus.SUSPECTED
             if vs == "NOT_FOUND":
@@ -374,10 +379,6 @@ class YindaoRpaClient:
 # 编排服务
 # -----------------------------------------------------------------------
 
-# jobUuid → task_id 映射，供回调时查找匹配的审核任务
-_job_task_map: dict[str, str] = {}
-
-
 class RpaVerificationService:
     """RPA 验真编排服务。"""
 
@@ -390,38 +391,16 @@ class RpaVerificationService:
         certificate_no: str,
         store_name: str,
         requestid: str = "",
+        persist: Callable[[RpaVerificationResult], None] | None = None,
     ) -> RpaVerificationResult:
         """执行验真并返回带 task_id 的结果。"""
-        result = self._client.verify(
+        return self._client.verify(
+            task_id=task_id,
             certificate_no=certificate_no,
             store_name=store_name,
             requestid=requestid,
+            persist=persist,
         )
-        result.task_id = task_id
-        result.attempts += 1
-        # 记录 jobUuid → task_id 映射供回调使用
-        raw = result.raw_response
-        if isinstance(raw, dict):
-            job_uuid = raw.get("jobUuid") or ""
-            if job_uuid:
-                _job_task_map[job_uuid] = task_id
-        return result
-
-    def handle_callback(
-        self,
-        payload: YindaoCallbackPayload,
-        task_id: str,
-        certificate_no: str,
-    ) -> RpaVerificationResult:
-        """处理影刀回调，返回验真结果。"""
-        result = self._client.parse_callback(payload, certificate_no)
-        result.task_id = task_id
-        return result
-
-    @staticmethod
-    def lookup_task_id_by_job_uuid(job_uuid: str) -> str | None:
-        """根据影刀 jobUuid 查找关联的审核任务 ID。"""
-        return _job_task_map.get(job_uuid)
 
     @staticmethod
     def to_skill_result_dict(
@@ -437,6 +416,7 @@ class RpaVerificationService:
             "result_label": result.result_label,
             "error_message": result.error_message,
             "attempts": result.attempts,
+            "dispatch_history": [item.model_dump(mode="json") for item in result.dispatch_history],
         }
         if raw_yindao_response:
             d["raw_yindao_response"] = raw_yindao_response
@@ -450,3 +430,23 @@ def _parse_iso_or_now(s: str | None) -> datetime:
         except (ValueError, TypeError):
             pass
     return datetime.now(tz=timezone.utc)
+
+
+def build_dispatch_store() -> DispatchStore:
+    from app.repositories import build_review_result_repository_from_env
+    return build_review_result_repository_from_env().dispatch_store()
+
+
+def build_yindao_client() -> YindaoRpaClient:
+    return YindaoRpaClient(
+        api_base_url=settings.rpa_verification_yindao_base_url,
+        access_key_id=settings.rpa_verification_yindao_access_key_id,
+        access_key_secret=os.environ.get("RPA_YINDAO_ACCESS_KEY_SECRET", ""),
+        robot_uuid=settings.rpa_verification_yindao_robot_uuid,
+        account_name=settings.rpa_verification_yindao_account_name,
+        account_names=settings.rpa_verification_yindao_account_names,
+        run_timeout_seconds=settings.rpa_verification_yindao_run_timeout_seconds,
+        wait_timeout_seconds=settings.rpa_verification_yindao_wait_timeout_seconds,
+        poll_interval=settings.rpa_verification_yindao_poll_interval,
+        store=build_dispatch_store(),
+    )

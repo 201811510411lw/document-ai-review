@@ -83,10 +83,13 @@ def test_start_job_surfaces_yindao_business_error(monkeypatch):
 
 def test_oa_rpa_verification_sends_configured_run_timeout(monkeypatch):
     captured_start_body = {}
+    account_name = "oa-run-timeout-account"
 
     monkeypatch.setattr(settings, "rpa_verification_tobacco_enabled", True)
+    monkeypatch.setattr(settings, "rpa_verification_yindao_account_names", (account_name,))
     monkeypatch.setattr(settings, "rpa_verification_yindao_run_timeout_seconds", 300)
     monkeypatch.setattr(settings, "rpa_verification_yindao_poll_interval", 0)
+    monkeypatch.setattr("app.services.rpa_verification.build_dispatch_store", lambda: None)
     monkeypatch.setattr(
         "app.services.rpa_verification.httpx.get",
         lambda *args, **kwargs: _response(
@@ -95,6 +98,20 @@ def test_oa_rpa_verification_sends_configured_run_timeout(monkeypatch):
     )
 
     def fake_post(url, **kwargs):
+        if url.endswith("/client/list"):
+            return _response(
+                {
+                    "success": True,
+                    "data": [
+                        {
+                            "robotClientName": account_name,
+                            "robotClientUuid": "oa-run-timeout-client",
+                            "status": "idle",
+                        }
+                    ],
+                    "page": {"pages": 1},
+                }
+            )
         if url.endswith("/job/start"):
             captured_start_body.update(kwargs["json"])
             return _response(
@@ -148,6 +165,7 @@ def test_oa_rpa_verification_sends_configured_run_timeout(monkeypatch):
     )
 
     assert captured_start_body["runTimeout"] == 300
+    assert captured_start_body["accountName"] == account_name
     assert result["status"] == "AUTHENTIC"
 
 

@@ -143,3 +143,18 @@ def test_tobacco_license_use_case_is_thin_entry_over_runtime_contract(monkeypatc
     assert result.document_type == "tobacco_license"
     assert result.status == ReviewStatus.REVIEWED
     assert result.skill_result["document_input"]["file_name"] == "tobacco-license.pdf"
+
+
+def test_standalone_tobacco_review_does_not_pass_on_dispatch_failure(monkeypatch):
+    from app.capabilities.tobacco_license.schemas import TobaccoLicenseNormalizedFields
+
+    def unavailable():
+        raise RuntimeError("dispatch store unavailable")
+
+    monkeypatch.setattr(tobacco_license_workflow_module, "_build_rpa_client", unavailable)
+    state = tobacco_license_workflow_module.rpa_verify_node({
+        "normalized_fields": TobaccoLicenseNormalizedFields(license_no="123"),
+    })
+    assert state["rpa_verification"].status == "ERROR"
+    assert state["needs_manual_review"]
+    assert state["risk_level"] == RiskLevel.MEDIUM

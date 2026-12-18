@@ -119,7 +119,8 @@ rpa_verification:
       base_url: https://api.yingdao.com
       access_key_id: your-access-key-id
       robot_uuid: your-robot-uuid          # 影刀控制台 → 应用管理 → 查看应用详情复制
-      account_name: ""                      # 机器人账号名称，与 robot_client_group_uuid 二选一
+      account_name: ""                      # 兼容单机器人配置
+      account_names: []                     # 优先使用账号池，例如 ["robot-a@tenant", "robot-b@tenant"]
       run_timeout_seconds: 300              # RPA 应用运行超时（秒）
-      wait_timeout_seconds: 600             # 排队等待超时（秒）
+      wait_timeout_seconds: 60              # 排队等待超时（秒）
       poll_interval: 3                      # 轮询间隔（秒）

@@ -1,5 +1,4 @@
 import logging
-import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -16,7 +15,7 @@ from app.models import (
     RuleResult,
 )
 from app.services.tobacco_consistency_extraction import resolved_consistency_fields
-from app.services.rpa_verification import RpaVerificationService, YindaoRpaClient
+from app.services.rpa_verification import RpaVerificationService, build_yindao_client
 
 
 logger = logging.getLogger(__name__)
@@ -124,16 +123,7 @@ def execute_tobacco_rpa_verification(
         return None
 
     try:
-        client = YindaoRpaClient(
-            api_base_url=settings.rpa_verification_yindao_base_url,
-            access_key_id=settings.rpa_verification_yindao_access_key_id,
-            access_key_secret=os.environ.get("RPA_YINDAO_ACCESS_KEY_SECRET", ""),
-            robot_uuid=settings.rpa_verification_yindao_robot_uuid,
-            account_name=settings.rpa_verification_yindao_account_name,
-            run_timeout_seconds=settings.rpa_verification_yindao_run_timeout_seconds,
-            wait_timeout_seconds=settings.rpa_verification_yindao_wait_timeout_seconds,
-            poll_interval=settings.rpa_verification_yindao_poll_interval,
-        )
+        client = build_yindao_client()
         service = RpaVerificationService(client)
         verification = service.verify(
             task_id=task_id,
@@ -148,10 +138,10 @@ def execute_tobacco_rpa_verification(
             ),
         )
     except Exception as error:
-        logger.warning("RPA 验真异常: %s", error)
+        logger.warning("RPA 验真异常: %s", type(error).__name__)
         payload = {
             "status": "ERROR",
-            "error_message": f"{type(error).__name__}: {error}",
+            "error_message": "影刀调度异常，请核查任务记录",
         }
 
     if isinstance(result.skill_result, dict):

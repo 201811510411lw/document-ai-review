@@ -318,7 +318,10 @@ GET /api/v1/tobacco-license/rpa-verify/{task_id}
 
 该接口同步启动影刀任务并轮询终态，然后把验真结果写入对应 Review Result 的文档专属
 结果（兼容字段名 `skill_result`）。
-不要用同一审核任务重复触发真实 RPA 作业。
+审核运行中或上次派发结果未确认时，手动触发返回 HTTP 409，错误码分别为
+`REVIEW_IN_PROGRESS` 或 `RPA_DISPATCH_PENDING`。查询验真结果时，`attempts` 统计派发次数，
+`dispatch_history` 记录每次使用的账号、幂等 UUID、影刀任务 UUID、状态、时间与错误。
+等待空闲账号和同一次启动请求的网络重放不增加派发次数。OA 回调不包含派发历史。
 
 ### 9.3 状态语义
 
@@ -341,9 +344,8 @@ GET /api/v1/tobacco-license/rpa-verify/{task_id}
 
 ### 9.4 Callback
 
-callback 是同步轮询之外的结果兜底。服务按 `jobUuid` 查找已登记的 Review Task；找不到
-关联任务或缺少证照号时仍返回接收成功，但不会创建新审核任务。callback 不应作为任意调用
-方创建任务的入口。
+服务按 `jobUuid` 记录影刀终态回调，关联不到派发记录或缺少证照号时仍返回接收成功。
+回调作为补充证据，不会新建审核任务、释放占用或改写已经产生的审核结论。
 
 ## 10. Web Console 与通知
 

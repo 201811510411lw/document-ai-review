@@ -8,6 +8,9 @@ from pydantic import BaseModel, Field
 import yaml
 
 
+RPA_ACCOUNT_NAMES_ENV_KEY = "RPA_VERIFICATION_YINDAO_ACCOUNT_NAMES"
+
+
 CONFIG_KEY_PATHS = {
     "DOCUMENT_AI_REVIEW_DEBUG": ("runtime", "debug"),
     "WEB_CONSOLE_BASE_URL": ("runtime", "web_console_base_url"),
@@ -227,6 +230,9 @@ CONFIG_KEY_PATHS = {
     "RPA_VERIFICATION_YINDAO_ACCESS_KEY_ID": ("rpa_verification", "tobacco_license", "yindao", "access_key_id"),
     "RPA_VERIFICATION_YINDAO_ROBOT_UUID": ("rpa_verification", "tobacco_license", "yindao", "robot_uuid"),
     "RPA_VERIFICATION_YINDAO_ACCOUNT_NAME": ("rpa_verification", "tobacco_license", "yindao", "account_name"),
+    RPA_ACCOUNT_NAMES_ENV_KEY: (
+        "rpa_verification", "tobacco_license", "yindao", "account_names"
+    ),
     "RPA_VERIFICATION_YINDAO_RUN_TIMEOUT_SECONDS": ("rpa_verification", "tobacco_license", "yindao", "run_timeout_seconds"),
     "RPA_VERIFICATION_YINDAO_WAIT_TIMEOUT_SECONDS": ("rpa_verification", "tobacco_license", "yindao", "wait_timeout_seconds"),
     "RPA_VERIFICATION_YINDAO_POLL_INTERVAL": ("rpa_verification", "tobacco_license", "yindao", "poll_interval"),
@@ -301,7 +307,17 @@ def load_yaml_config_values(path: Path) -> dict[str, str]:
         value = _get_nested_value(payload, key_path)
         if value is None:
             continue
-        values[env_key] = _env_value(value)
+        if env_key == RPA_ACCOUNT_NAMES_ENV_KEY:
+            if not isinstance(value, list) or not all(
+                isinstance(item, str) for item in value
+            ):
+                raise ValueError(
+                    "rpa_verification.tobacco_license.yindao.account_names "
+                    "must be a list of strings"
+                )
+            values[env_key] = json.dumps(value, ensure_ascii=False)
+        else:
+            values[env_key] = _env_value(value)
     return values
 
 
@@ -324,6 +340,27 @@ def _env_value(value: Any) -> str:
     if isinstance(value, dict):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     return str(value)
+
+
+def _rpa_account_names_from_env() -> tuple[str, ...]:
+    raw = os.environ.get(RPA_ACCOUNT_NAMES_ENV_KEY, "").strip()
+    if raw.startswith(("[", "{", '"')):
+        invalid_format = (
+            f"{RPA_ACCOUNT_NAMES_ENV_KEY} must be a JSON list of strings "
+            "or comma-separated values"
+        )
+        try:
+            values = json.loads(raw)
+        except json.JSONDecodeError:
+            raise ValueError(invalid_format) from None
+        if not isinstance(values, list) or not all(
+            isinstance(item, str) for item in values
+        ):
+            raise ValueError(invalid_format)
+    else:
+        values = raw.split(",")
+    names = (value.strip() for value in values)
+    return tuple(dict.fromkeys(name for name in names if name))
 
 
 load_local_env()
@@ -377,6 +414,9 @@ class Settings(BaseModel):
     rpa_verification_yindao_access_key_id: str = os.environ.get("RPA_VERIFICATION_YINDAO_ACCESS_KEY_ID", "")
     rpa_verification_yindao_robot_uuid: str = os.environ.get("RPA_VERIFICATION_YINDAO_ROBOT_UUID", "")
     rpa_verification_yindao_account_name: str = os.environ.get("RPA_VERIFICATION_YINDAO_ACCOUNT_NAME", "")
+    rpa_verification_yindao_account_names: tuple[str, ...] = Field(
+        default_factory=_rpa_account_names_from_env
+    )
     rpa_verification_yindao_run_timeout_seconds: int = int(os.environ.get("RPA_VERIFICATION_YINDAO_RUN_TIMEOUT_SECONDS", "300"))
     rpa_verification_yindao_wait_timeout_seconds: int = int(os.environ.get("RPA_VERIFICATION_YINDAO_WAIT_TIMEOUT_SECONDS", "600"))
     rpa_verification_yindao_poll_interval: float = float(os.environ.get("RPA_VERIFICATION_YINDAO_POLL_INTERVAL", "3.0"))

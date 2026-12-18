@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_serializer
 
 
 class RpaVerificationStatus(StrEnum):
@@ -60,6 +60,26 @@ def rpa_status_label(status: RpaVerificationStatus | str | None) -> str:
     return _STATUS_LABELS.get(status, str(status))
 
 
+def masked_account(value: str) -> str:
+    return value.split("@", 1)[0] + "@***" if "@" in value else value
+
+
+class DispatchAttempt(BaseModel):
+    account_name: str
+    idempotent_uuid: str
+    submitted_at: datetime
+    job_uuid: str | None = None
+    status: str = "submitting"
+    start_time: str | None = None
+    stop_requested_at: datetime | None = None
+    completed_at: datetime | None = None
+    error_message: str | None = None
+
+    @field_serializer("account_name")
+    def serialize_account(self, value: str) -> str:
+        return masked_account(value)
+
+
 class RpaVerificationResult(BaseModel):
     task_id: str
     certificate_no: str
@@ -69,6 +89,7 @@ class RpaVerificationResult(BaseModel):
     screenshot_url: str | None = None
     error_message: str | None = None
     attempts: int = 0
+    dispatch_history: list[DispatchAttempt] = Field(default_factory=list)
 
     @property
     def result_label(self) -> str:
@@ -81,16 +102,19 @@ class RpaVerificationResult(BaseModel):
 
 class YindaoJobStatus(StrEnum):
     """影刀 job 状态枚举"""
+    CREATED = "created"
     WAITING = "waiting"
     RUNNING = "running"
     FINISH = "finish"
     STOPPING = "stopping"
     STOPPED = "stopped"
     ERROR = "error"
+    CANCEL = "cancel"
+    SKIPPED = "skipped"
 
     @property
     def is_terminal(self) -> bool:
-        return self in (YindaoJobStatus.FINISH, YindaoJobStatus.STOPPED, YindaoJobStatus.ERROR)
+        return self in (self.FINISH, self.STOPPED, self.ERROR, self.CANCEL, self.SKIPPED)
 
 
 class YindaoCallbackPayload(BaseModel):

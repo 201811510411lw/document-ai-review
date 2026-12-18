@@ -76,7 +76,15 @@ OCR / LLM 可用于字段抽取、归一化、解释和结构化输出。最终�
 
 ## 影刀 RPA
 
-影刀 RPA 是可选的烟草证官网验真集成。启用后，服务获取 token、启动机器人任务、使用 `data.jobUuid` 轮询结果，并将状态保存到同一 Review Result；callback 仅作为供应商回调兜底。
+影刀 RPA 是可选的烟草证官网验真集成。服务按 `data.jobUuid` 轮询结果并保存到 Review Result。
+
+在 `rpa_verification.tobacco_license.yindao.account_names` 配置机器人账号列表。也可设置
+`RPA_VERIFICATION_YINDAO_ACCOUNT_NAMES`，支持 JSON 字符串数组或英文逗号分隔的账号。
+非空列表优先于旧的 `account_name`。只保留旧字段时继续使用单机模式。
+
+- 账号池使用影刀 `client/list` 分页查询，按配置顺序选择空闲且未占用的账号。无可用账号时每 10 秒重查，单次验真最多 600 秒、6 次派发，每个账号至多尝试一次。
+- 池模式向影刀提交 60 秒排队时限，运行时限默认 300 秒。排队满 30 秒且未开始时调用 `job/stop`，再按原 UUID 查询。仅在确认未启动即取消、停止、跳过或技术故障终态时换机。技术故障账号冷却 5 分钟。业务负面、运行后被中断或状态不明确时不换机。
+- 审核库按项目既有建表流程创建 `rpa_dispatch_claims` 和 `rpa_dispatch_attempts`。调用影刀前先保存幂等 UUID、任务与账号占用，收到影刀任务 UUID 后立即补记。派发历史仅展示脱敏账号，账号占用最长 15 分钟，未确认的任务占用不会自动解除。遇到 `RPA_DISPATCH_PENDING` 时按 `task_id` 核查派发记录和影刀运行详情，勿直接重新提交。
 
 - `AUTHENTIC`：任务完成且官网证据通过。
 - `FAILED`：任务完成后的业务负面结果；`parameter=false` 还必须有非空 `responseId`。

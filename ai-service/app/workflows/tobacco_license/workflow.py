@@ -25,7 +25,7 @@ from app.models import (
 from app.models.rpa import RpaVerificationResult, RpaVerificationStatus
 from app.services.rpa_verification import (
     RpaVerificationService,
-    YindaoRpaClient,
+    build_yindao_client,
 )
 from app.tools.license_file_recognition import recognize_license_file
 from app.tools.vision_adapter import build_tobacco_license_file_adapter
@@ -181,32 +181,17 @@ def _build_rpa_client():
     from app.core.config import settings
     if not settings.rpa_verification_tobacco_enabled:
         return None
-    import os
-    return YindaoRpaClient(
-        api_base_url=settings.rpa_verification_yindao_base_url,
-        access_key_id=settings.rpa_verification_yindao_access_key_id,
-        access_key_secret=os.environ.get("RPA_YINDAO_ACCESS_KEY_SECRET", ""),
-        robot_uuid=settings.rpa_verification_yindao_robot_uuid,
-        account_name=settings.rpa_verification_yindao_account_name,
-        run_timeout_seconds=settings.rpa_verification_yindao_run_timeout_seconds,
-        wait_timeout_seconds=settings.rpa_verification_yindao_wait_timeout_seconds,
-        poll_interval=settings.rpa_verification_yindao_poll_interval,
-    )
+    return build_yindao_client()
 
 
 def rpa_verify_node(state: TobaccoLicenseWorkflowState) -> TobaccoLicenseWorkflowState:
     """RPA 官网验真节点：调用 RPA 平台查询烟草证真伪。
 
-    同步调用，使用配置的执行超时，超时或异常时不阻断主流程。
+    同步调用，单证验真未可靠完成时转人工复核。
     验真结果为 FAILED/SUSPECTED/NOT_FOUND 时追加一条审核规则。
     """
     ctx = state.get("input_context")
     if ctx and ctx.input.options.get("skip_rpa_verification") is True:
-        return {**state, "rpa_verification": None}
-
-    client = _build_rpa_client()
-    if client is None:
-        # RPA 未启用，跳过
         return {**state, "rpa_verification": None}
 
     fields = state.get("normalized_fields") or TobaccoLicenseNormalizedFields()
@@ -218,10 +203,13 @@ def rpa_verify_node(state: TobaccoLicenseWorkflowState) -> TobaccoLicenseWorkflo
         # 无许可证号，无法验真
         return {**state, "rpa_verification": None}
 
-    service = RpaVerificationService(client)
     import logging
     logger = logging.getLogger(__name__)
     try:
+        client = _build_rpa_client()
+        if client is None:
+            return {**state, "rpa_verification": None}
+        service = RpaVerificationService(client)
         # 从 source_evidence 中提取 requestid（如果有）
         requestid = str(state.get("source_evidence", {}).get("source", {}).get("requestid", "") or "")
         result = service.verify(
@@ -231,8 +219,11 @@ def rpa_verify_node(state: TobaccoLicenseWorkflowState) -> TobaccoLicenseWorkflo
             requestid=requestid,
         )
     except Exception as exc:
-        logger.warning("RPA 验真异常（不阻断流程）: %s", exc)
-        return {**state, "rpa_verification": None}
+        logger.warning("RPA 验真异常: %s", type(exc).__name__)
+        result = RpaVerificationResult(
+            task_id=task_id, certificate_no=certificate_no, status=RpaVerificationStatus.ERROR,
+            error_message="影刀调度异常，请核查任务记录",
+        )
 
     # 根据验真结果追加规则
     rule_results = list(state.get("rule_results") or [])
@@ -254,6 +245,15 @@ def rpa_verify_node(state: TobaccoLicenseWorkflowState) -> TobaccoLicenseWorkflo
                 "screenshot_url": result.screenshot_url,
                 "rpa_message": result.error_message or result.raw_response.get("message"),
             },
+        ))
+    elif result.status == RpaVerificationStatus.ERROR:
+        rule_results.append(RuleResult(
+            rule_code="TOBACCO_LICENSE_VERIFICATION_INCOMPLETE",
+            rule_name="烟草证官网验真完成",
+            passed=False,
+            risk_level_on_failure=RiskLevel.MEDIUM,
+            message="官网验真未可靠完成，请人工核实",
+            details={"rpa_status": result.status.value},
         ))
     elif result.status == RpaVerificationStatus.AUTHENTIC:
         rule_results.append(RuleResult(
