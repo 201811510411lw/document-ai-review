@@ -2434,6 +2434,14 @@ def test_rpa_precedes_business_ocr_and_short_circuits_review(
     report = _frontend_tobacco_report(_qc_tobacco_consistency_detail_from_result(result), detail=True)
     expected_rpa_status = "ERROR" if rpa_status == "RUNNING" else rpa_status
     assert report["rpa_verification"]["status"] == expected_rpa_status
+    if rpa_status == "NOT_FOUND":
+        assert payload["reject_reason_text"] == "官网未查询到对应的烟草证，请核对许可证号和烟草证原件后重新提交。"
+        assert payload["summary"] == "官网未查询到对应的烟草证，已停止后续审核"
+        report_rule = report["rule_results"][0]
+        assert report_rule["message"] == "官网未查询到对应的烟草证，已停止后续审核"
+        assert report_rule["suggestion"] == "官网未查询到对应的烟草证，请核对许可证号和烟草证原件后重新提交。"
+        if entrypoint == "console":
+            assert response["summary"] == "官网未查询到对应的烟草证，已停止后续审核"
     for field in ("name_match", "address_match", "person_match", "type_match", "validity_status"):
         assert report[field] == "未执行"
         if entrypoint == "console":

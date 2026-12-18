@@ -77,11 +77,14 @@ def run_tobacco_rpa_precheck(
     authentic = status == "AUTHENTIC"
     if not rejected and not authentic:
         payload = {**payload, "status": "ERROR", "original_status": status}
-    summary = (
-        "烟草证官网验真未通过，已停止后续审核" if rejected
-        else "烟草证官网验真通过，继续证照一致性审核" if authentic
-        else "烟草证官网验真未可靠完成，已停止后续审核"
-    )
+    if status == "NOT_FOUND":
+        summary = "官网未查询到对应的烟草证，已停止后续审核"
+    elif rejected:
+        summary = "烟草证官网验真未通过，已停止后续审核"
+    elif authentic:
+        summary = "烟草证官网验真通过，继续证照一致性审核"
+    else:
+        summary = "烟草证官网验真未可靠完成，已停止后续审核"
     result.skill_result["rpa_verification"] = payload
     result.skill_result["consistency_skipped"] = not authentic
     result.skill_result["comparison"]["consistency_skipped"] = not authentic

@@ -263,37 +263,16 @@ class YindaoRpaClient:
 
         result_items = raw.get("result")
         robot_params = raw.get("robotParams")
-        robot_outputs = (
-            robot_params.get("outputs", [])
-            if isinstance(robot_params, dict)
-            else []
-        )
-        if not isinstance(result_items, list):
-            result_items = robot_outputs
-        elif robot_outputs:
-            result_names = {
-                item.get("name")
-                for item in result_items
-                if isinstance(item, dict)
-            }
-            result_items = [
-                *result_items,
-                *[
-                    item
-                    for item in robot_outputs
-                    if isinstance(item, dict) and item.get("name") not in result_names
-                ],
-            ]
-
-        # 如果影刀的 result 数组里有验真结果，构造成 callback 模型来解析
+        # 轮询和回调共享同一套输出解析，保留两个来源供交叉核对。
         callback = YindaoCallbackPayload(
             jobUuid=job_uuid,
             status=status_str,
-            msg=raw.get("remark") or raw.get("msg") or "",
+            msg=(raw.get("remark") or "").strip() or raw.get("msg") or "",
             startTime=raw.get("startTime"),
             endTime=raw.get("endTime"),
             screenshotUrl=raw.get("screenshotUrl"),
-            result=result_items,
+            result=result_items if isinstance(result_items, list) else [],
+            robotParams=robot_params if isinstance(robot_params, dict) else None,
         )
 
         mapped = self._map_yindao_status(yindao_status, callback)
@@ -336,6 +315,8 @@ class YindaoRpaClient:
             if callback.parameter_result is True:
                 return RpaVerificationStatus.AUTHENTIC
             if callback.parameter_result is False:
+                if callback.has_official_no_match:
+                    return RpaVerificationStatus.NOT_FOUND
                 return (
                     RpaVerificationStatus.FAILED
                     if callback.response_id

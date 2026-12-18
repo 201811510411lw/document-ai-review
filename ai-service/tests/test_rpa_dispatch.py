@@ -409,6 +409,68 @@ def test_dispatch_keeps_business_rejection_without_retry(monkeypatch, clock, bus
     assert result.attempts == len(result.dispatch_history) == 1
 
 
+def test_official_no_match_finishes_without_waiting_for_another_robot(monkeypatch, clock):
+    accounts = ("available", "busy")
+    events = []
+
+    def post(path, body):
+        events.append(path)
+        if path == CLIENT_LIST:
+            return _clients((accounts[0], "idle"), (accounts[1], "running"))
+        if path == JOB_START:
+            return _job("no-match")
+        if path == JOB_QUERY:
+            return _job(
+                "no-match", status="finish",
+                robotParams={"outputs": [
+                    {"name": "parameter", "value": "false"},
+                    {"name": "response_id", "value": ""},
+                    {"name": "result", "value": "未找到符合条件结果！"},
+                    {"name": "exception", "value": "未找到符合条件结果！"},
+                ]},
+            )
+        pytest.fail(f"unexpected endpoint: {path}")
+
+    _mock_yindao(monkeypatch, post)
+    result = _verify(accounts)
+
+    assert result.status == RpaVerificationStatus.NOT_FOUND
+    assert result.result_label == "未查到该证照"
+    assert result.error_message is None
+    assert result.attempts == 1
+    assert events == [CLIENT_LIST, JOB_START, JOB_QUERY]
+
+
+@pytest.mark.parametrize("conflict", [
+    {"remark": "验证码错误"},
+    {"msg": "网络异常"},
+    {"remark": " ", "msg": "网络异常"},
+    {"robotParams": {"outputs": [{"name": "result", "value": "验证码错误"}]}},
+    {"robotParams": {"outputs": [{"name": "error_message", "value": "网络异常"}]}},
+    {"robotParams": {"outputs": [{"name": "parameter", "value": "true"}]}},
+])
+def test_official_no_match_does_not_override_conflicting_job_outputs(monkeypatch, clock, conflict):
+    def post(path, body):
+        if path == CLIENT_LIST:
+            return _clients(("available", "idle"))
+        if path == JOB_START:
+            return _job("conflict")
+        if path == JOB_QUERY:
+            return _job(
+                "conflict", status="finish",
+                result=[
+                    {"name": "parameter", "value": "false"},
+                    {"name": "result", "value": "未找到符合条件结果！"},
+                    {"name": "error_message", "value": ""},
+                ],
+                **conflict,
+            )
+        pytest.fail(f"unexpected endpoint: {path}")
+
+    _mock_yindao(monkeypatch, post)
+    assert _verify(("available",)).status == RpaVerificationStatus.ERROR
+
+
 def test_dispatch_rechecks_busy_accounts_after_ten_seconds(monkeypatch, clock):
     accounts = ("busy-first", "busy-second")
     observed_at = []

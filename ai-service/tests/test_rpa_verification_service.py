@@ -324,6 +324,29 @@ def test_parse_callback_reads_screenshot_from_robot_params_outputs():
     assert result.screenshot_url == "https://example.test/result.png"
 
 
+@pytest.mark.parametrize(
+    "job_status,outputs,expected",
+    [
+        ("finish", {"result": " 未找到符合条件结果! "}, RpaVerificationStatus.NOT_FOUND),
+        ("finish", {"exception": "未找到符合条件结果！"}, RpaVerificationStatus.NOT_FOUND),
+        ("error", {"result": "未找到符合条件结果！"}, RpaVerificationStatus.ERROR),
+        ("finish", {"exception": "页面异常：未找到符合条件结果！"}, RpaVerificationStatus.ERROR),
+        ("finish", {"result": "未找到符合条件结果！", "exception": "验证码错误"}, RpaVerificationStatus.ERROR),
+        ("finish", {"result": "未找到符合条件结果！", "error_message": "网络异常"}, RpaVerificationStatus.ERROR),
+        ("finish", {"result": "未找到符合条件结果！", "verify_status": "ERROR"}, RpaVerificationStatus.ERROR),
+    ],
+)
+def test_no_match_requires_a_completed_job_and_unambiguous_official_message(job_status, outputs, expected):
+    callback = YindaoCallbackPayload(
+        jobUuid="job-123",
+        status=job_status,
+        result=[{"name": "parameter", "value": False}],
+        robotParams={"outputs": [{"name": key, "value": value} for key, value in outputs.items()]},
+    )
+
+    assert _client().parse_callback(callback, certificate_no="example").status == expected
+
+
 @pytest.mark.parametrize("parameter", [True, "true"])
 def test_map_result_treats_true_parameter_as_authentic(parameter):
     result = _client()._map_result(

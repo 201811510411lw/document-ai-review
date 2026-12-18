@@ -41,7 +41,7 @@ Shell 环境变量可覆盖 YAML；dotenv 文件只加载 Secret 白名单。精
 | StarRocks 批次报告行 | `declared_document_type='batch_report'` 的批次 Source Task |
 | OA 流程、门店与三个附件字段 | 烟草一致性来源证据；附件识别结果进入双证 Workflow，OA 门店名不替代证照主体字段 |
 | 企业微信用户 ID | 工作台会话与人工审核操作人审计；已登录用户可执行人工审核 |
-| 影刀 `parameter`、`responseId` 与任务状态 | 映射为 `AUTHENTIC`、`FAILED` 或 `ERROR`；缺少可判定证据时不得生成业务负面结论 |
+| 影刀任务状态、结构化输出和官网提示 | 明确查无记录映射为 `NOT_FOUND`，缺少可判定证据时不得生成业务负面结论 |
 
 ## SRM 与 StarRocks
 
@@ -87,6 +87,7 @@ OCR / LLM 可用于字段抽取、归一化、解释和结构化输出。最终�
 - 审核库按项目既有建表流程创建 `rpa_dispatch_claims` 和 `rpa_dispatch_attempts`。调用影刀前先保存幂等 UUID、任务与账号占用，收到影刀任务 UUID 后立即补记。派发历史仅展示脱敏账号，账号占用最长 15 分钟，未确认的任务占用不会自动解除。遇到 `RPA_DISPATCH_PENDING` 时按 `task_id` 核查派发记录和影刀运行详情，勿直接重新提交。
 
 - `AUTHENTIC`：任务完成且官网证据通过。
+- `NOT_FOUND`：官网明确查无记录。对于没有 `verify_status` 的 `finish` 任务，`parameter=false` 且 `result` 或 `exception` 输出项完整匹配“未找到符合条件结果！”时，无需官网请求 ID。允许首尾空白和中英文感叹号差异。检查 `result` 数组与 `robotParams.outputs` 中的同名项，若有冲突、非空 `error_message` 或任务消息（`remark` / `msg`），不做此推断。查无记录后停止派发，OA 自动驳回。
 - `FAILED`：任务完成后的业务负面结果；`parameter=false` 还必须有非空 `responseId`。
 - `ERROR`：鉴权、配置、超时、协议或结果不完整等技术问题，不能表述为假证。
 

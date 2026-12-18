@@ -1,5 +1,6 @@
 """RPA 验真相关模型（含通用 + 影刀 RPA）。"""
 
+from collections.abc import Iterator
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -132,17 +133,15 @@ class YindaoCallbackPayload(BaseModel):
     result: list[dict[str, Any]] = []
     robotParams: dict[str, Any] | None = None
 
+    def _output_items(self) -> Iterator[dict[str, Any]]:
+        """保留两处同名输出，普通取值优先 result，查无记录需检查冲突。"""
+        yield from self.result
+        outputs = (self.robotParams or {}).get("outputs")
+        if isinstance(outputs, list):
+            yield from (item for item in outputs if isinstance(item, dict))
+
     def get_param(self, name: str) -> str | None:
-        """从 result 和 robotParams.outputs 中按 name 提取参数值。"""
-        items = list(self.result)
-        outputs = self.robotParams.get("outputs", []) if isinstance(self.robotParams, dict) else []
-        names = {item.get("name") for item in items if isinstance(item, dict)}
-        items.extend(
-            item
-            for item in outputs
-            if isinstance(item, dict) and item.get("name") not in names
-        )
-        for item in items:
+        for item in self._output_items():
             if item.get("name") == name:
                 value = item.get("value")
                 return str(value) if value is not None else None
@@ -155,6 +154,28 @@ class YindaoCallbackPayload(BaseModel):
     @property
     def verify_status(self) -> str | None:
         return self.get_param("verify_status")
+
+    @property
+    def has_official_no_match(self) -> bool:
+        """影刀可将官网查无记录弹窗同时写入 result 和 exception。"""
+        if self.msg.strip():
+            return False
+        found = False
+        for item in self._output_items():
+            name = item.get("name")
+            value = item.get("value")
+            text = str(value).strip() if value is not None else ""
+            if not text:
+                continue
+            if name in ("error_message", "verify_status"):
+                return False
+            if name == "parameter" and text.lower() not in ("false", "0"):
+                return False
+            if name in ("result", "exception"):
+                if text.rstrip("！!") != "未找到符合条件结果":
+                    return False
+                found = True
+        return found
 
     @property
     def parameter_result(self) -> bool | None:

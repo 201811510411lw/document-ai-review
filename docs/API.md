@@ -332,11 +332,13 @@ GET /api/v1/tobacco-license/rpa-verify/{task_id}
 | `AUTHENTIC` | 官网请求完成且验真通过 | 可作为正向证据 |
 | `FAILED` | 官网请求完成但验真未通过 | 业务负面结果，进入人工处理 |
 | `SUSPECTED` | 返回信息不一致 | 业务负面结果，进入人工处理 |
-| `NOT_FOUND` | 官网未查询到证照 | 业务负面结果，进入人工处理 |
+| `NOT_FOUND` | 官网未查询到证照 | 停止重试，OA 自动驳回，提示核对许可证号和原件 |
 | `ERROR` | 任务未可靠完成或技术链路异常 | 可重试，不能宣称证照为假 |
 
-影刀输出 `parameter=false` 只有在存在非空 `responseId` 时映射为 `FAILED`；缺少
-`responseId` 表示官网请求没有形成可判定结果，映射为 `ERROR`。
+影刀任务 `finish` 且没有显式 `verify_status` 时，若 `parameter=false`，
+`result` 或 `exception` 输出项明确返回“未找到符合条件结果！”，两项非空时含义一致且
+无冲突输出、错误信息或任务消息，映射为 `NOT_FOUND`，无需官网请求 ID。其余 `parameter=false`
+结果有非空 `responseId` 时映射为 `FAILED`，缺少时映射为 `ERROR`。
 
 影刀验真截图应作为 `result` 或 `robotParams.outputs` 中名为 `screenshot_url` 的字符串返回，
 可以是图片地址、Data URL 或裸 Base64。系统保存该来源值；发送 OA callback 时，图片地址会被
