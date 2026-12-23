@@ -55,6 +55,7 @@ from app.services.oa_tobacco_auto_review import (
 )
 from app.services.tobacco_consistency_extraction import (
     extract_consistency_document_results,
+    extract_tobacco_candidates,
     resolved_consistency_fields,
 )
 from app.services.tobacco_consistency_presentation import (
@@ -407,10 +408,9 @@ def create_consistency_review(
         use_case_version=tobacco_license_consistency_review_use_case.version,
         ruleset_version=tobacco_license_consistency_review_use_case.ruleset_version,
     )
-    document_results, extraction_errors = extract_consistency_document_results(
-        [doc for doc in stored_documents if doc.source.document_role == "tobacco_license"],
-        review_service=document_review_service,
-        store_identifier=store_identifier,
+    document_results, extraction_errors, number_review = extract_tobacco_candidates(
+        stored_documents, review_service=document_review_service,
+        store_identifier=store_identifier, confirmed_fields=request.tobacco_license_fields,
     )
     rpa_result = None
     if not extraction_errors:
@@ -419,6 +419,7 @@ def create_consistency_review(
             tobacco_result=document_results.get("tobacco_license"),
             verify=execute_tobacco_rpa_verification,
             confirmed_fields=request.tobacco_license_fields,
+            review=number_review,
         )
     consistency_skipped = bool(rpa_result and rpa_result.skill_result["consistency_skipped"])
     if not consistency_skipped:
@@ -438,6 +439,7 @@ def create_consistency_review(
         document_results.get("tobacco_license"),
         request.tobacco_license_fields,
     )
+    tobacco_fields = number_review.resolved_fields(tobacco_fields)
     franchisee_business_fields = resolved_consistency_fields(
         document_results.get("franchisee_business_license"),
         request.franchisee_business_license_fields,
@@ -502,6 +504,7 @@ def create_consistency_review(
         if rpa_result is not None and not consistency_skipped:
             result.skill_result["rpa_verification"] = rpa_result.skill_result["rpa_verification"]
             result.audit_events = [*rpa_result.audit_events, *result.audit_events]
+        result.skill_result["license_no_review"] = number_review.model_dump(mode="json")
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -560,6 +563,7 @@ def create_consistency_review(
         "risk_level": result.risk_level.value,
         "source_request_id": first.requestid,
         "oa": oa_source,
+        "license_no_review": result.skill_result.get("license_no_review"),
     }
     if consistency_skipped:
         for field in ("name_match", "address_match", "person_match"):

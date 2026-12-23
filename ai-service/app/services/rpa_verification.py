@@ -1,8 +1,9 @@
 """影刀 RPA 验真服务：通过影刀开放平台 OpenAPI 触发烟草证官网真伪核验。"""
 
+import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
 
@@ -90,6 +91,7 @@ class YindaoRpaClient:
         poll_interval: float = 3.0,
         account_names: tuple[str, ...] = (),
         store: DispatchStore | None = None,
+        retry_execution_errors: bool = True,
     ) -> None:
         if run_timeout_seconds < 60:
             raise ValueError("影刀 RPA runTimeout 不能小于 60 秒")
@@ -99,6 +101,7 @@ class YindaoRpaClient:
         self._robot_uuid = robot_uuid
         self._accounts = account_names
         self._store = store
+        self.retry_execution_errors = retry_execution_errors
         self._account_name = account_name
         self._group_uuid = robot_client_group_uuid
         self._run_timeout = run_timeout_seconds
@@ -128,6 +131,7 @@ class YindaoRpaClient:
             task_id="",
             certificate_no=certificate_no,
             status=mapped,
+            job_uuid=payload.jobUuid or None,
             verified_at=_parse_iso_or_now(payload.endTime),
             raw_response=payload.model_dump(mode="json"),
             screenshot_url=payload.screenshot_url,
@@ -280,6 +284,7 @@ class YindaoRpaClient:
             task_id="",
             certificate_no=certificate_no,
             status=mapped,
+            job_uuid=job_uuid or None,
             verified_at=_parse_iso_or_now(callback.endTime),
             raw_response=raw,
             screenshot_url=callback.screenshot_url,
@@ -312,6 +317,8 @@ class YindaoRpaClient:
                 return RpaVerificationStatus.SUSPECTED
             if vs == "NOT_FOUND":
                 return RpaVerificationStatus.NOT_FOUND
+            if vs:
+                return RpaVerificationStatus.ERROR
             if callback.parameter_result is True:
                 return RpaVerificationStatus.AUTHENTIC
             if callback.parameter_result is False:
@@ -389,9 +396,20 @@ class RpaVerificationService:
         raw_yindao_response: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """将验真结果转为可存入 skill_result 的 dict。"""
+        raw = result.raw_response or raw_yindao_response or {}
+        verified_license_no, verification_conflict, evidence = _official_license_output(
+            status=result.status,
+            raw=raw,
+        )
+        raw_job_uuid = raw.get("jobUuid")
+        job_uuid = result.job_uuid or (raw_job_uuid.strip() if isinstance(raw_job_uuid, str) else "")
         d: dict[str, Any] = {
             "status": result.status.value,
             "certificate_no": result.certificate_no,
+            "verified_license_no": verified_license_no,
+            "verification_conflict": verification_conflict,
+            "job_uuid": job_uuid or None,
+            "evidence": evidence,
             "verified_at": result.verified_at.isoformat() if result.verified_at else None,
             "screenshot_url": result.screenshot_url,
             "result_label": result.result_label,
@@ -402,6 +420,125 @@ class RpaVerificationService:
         if raw_yindao_response:
             d["raw_yindao_response"] = raw_yindao_response
         return d
+
+
+_OFFICIAL_LICENSE_KEYS = {
+    "verified_license_no",
+    "official_license_no",
+    "official_certificate_no",
+    "license_no",
+    "许可证号",
+}
+
+
+def _decode_result_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result and result[key] != value:
+            raise ValueError("影刀结构化结果包含冲突字段")
+        result[key] = value
+    return result
+
+
+def _official_result_items(value: Any) -> Iterator[tuple[str, Any]]:
+    """Keep structured output fields separate from the submitted parameters."""
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value, object_pairs_hook=_decode_result_object)
+        except (ValueError, RecursionError):
+            decoded = None
+        if not isinstance(decoded, (dict, list)):
+            yield "result", value
+            return
+        value = decoded
+    if isinstance(value, list):
+        for item in value:
+            yield from _official_result_items(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            name = str(key).strip().lower()
+            if name == "result":
+                yield from _official_result_items(item)
+            else:
+                yield name, item
+
+
+def _output_items(raw: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    items: list[dict[str, Any]] = []
+    result = raw.get("result")
+    if isinstance(result, list):
+        items.extend(item for item in result if isinstance(item, dict))
+    elif isinstance(result, (dict, str)):
+        yield from _official_result_items(result)
+    robot_params = raw.get("robotParams")
+    outputs = robot_params.get("outputs") if isinstance(robot_params, dict) else None
+    if isinstance(outputs, list):
+        items.extend(item for item in outputs if isinstance(item, dict))
+    for item in items:
+        name = str(item.get("name") or "").strip().lower()
+        value = item.get("value")
+        if name == "result":
+            yield from _official_result_items(value)
+        else:
+            yield name, value
+
+
+def _official_license_output(
+    *, status: RpaVerificationStatus, raw: dict[str, Any]
+) -> tuple[str | None, bool, str]:
+    candidates: set[str] = set()
+    verify_statuses: set[str] = set()
+    parameters: set[str] = set()
+    has_error_output = any(str(raw.get(key) or "").strip() for key in ("remark", "msg"))
+    has_no_match = False
+    invalid_number = False
+    for name, value in _output_items(raw):
+        text = str(value).strip() if value is not None else ""
+        if name in _OFFICIAL_LICENSE_KEYS:
+            if type(value) in (str, int) and text:
+                candidates.add(text)
+            else:
+                invalid_number = True
+        elif name == "verify_status":
+            verify_statuses.add(text.upper())
+        elif name == "parameter":
+            normalized = text.lower()
+            parameters.add({"1": "true", "0": "false"}.get(normalized, normalized))
+        elif name in {"result", "exception", "error_message", "error", "remark", "msg"} and text:
+            if name in {"result", "exception"} and text.rstrip("！!") == "未找到符合条件结果":
+                has_no_match = True
+            else:
+                has_error_output = True
+
+    conflict = (
+        invalid_number
+        or len(candidates) > 1
+        or bool(verify_statuses - {"", status.value})
+        or len(parameters) > 1
+        or bool(parameters - {"true", "false"})
+    )
+    if status == RpaVerificationStatus.AUTHENTIC:
+        conflict = (
+            conflict or "false" in parameters or has_error_output or has_no_match
+        )
+    else:
+        conflict = conflict or "true" in parameters
+        if status == RpaVerificationStatus.NOT_FOUND:
+            conflict = conflict or bool(candidates) or has_error_output
+        else:
+            conflict = conflict or has_no_match or has_error_output
+
+    if conflict:
+        # 冲突证据仍需留存，不能用于自动选号。
+        evidence = "官网验真输出存在冲突或无法确认"
+        if len(candidates) > 1:
+            evidence += "，返回号码为 " + "、".join(sorted(candidates))
+        return next(iter(candidates)) if len(candidates) == 1 else None, True, evidence
+    if candidates:
+        return next(iter(candidates)), False, "官网返回许可证号"
+    if status == RpaVerificationStatus.NOT_FOUND and has_no_match:
+        return None, False, "官网未找到匹配证照"
+    return None, False, "官网未返回许可证号"
 
 
 def _parse_iso_or_now(s: str | None) -> datetime:
@@ -418,7 +555,7 @@ def build_dispatch_store() -> DispatchStore:
     return build_review_result_repository_from_env().dispatch_store()
 
 
-def build_yindao_client() -> YindaoRpaClient:
+def build_yindao_client(*, retry_execution_errors: bool = True) -> YindaoRpaClient:
     return YindaoRpaClient(
         api_base_url=settings.rpa_verification_yindao_base_url,
         access_key_id=settings.rpa_verification_yindao_access_key_id,
@@ -430,4 +567,5 @@ def build_yindao_client() -> YindaoRpaClient:
         wait_timeout_seconds=settings.rpa_verification_yindao_wait_timeout_seconds,
         poll_interval=settings.rpa_verification_yindao_poll_interval,
         store=build_dispatch_store(),
+        retry_execution_errors=retry_execution_errors,
     )

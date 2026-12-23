@@ -85,6 +85,7 @@ class RpaVerificationResult(BaseModel):
     task_id: str
     certificate_no: str
     status: RpaVerificationStatus
+    job_uuid: str | None = None
     verified_at: datetime | None = None
     raw_response: dict[str, Any] = {}
     screenshot_url: str | None = None

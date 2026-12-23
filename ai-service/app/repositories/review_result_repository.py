@@ -3166,6 +3166,7 @@ def _qc_tobacco_consistency_detail_from_result(review_result: ReviewResult) -> d
         "source_evidence": source_evidence,
         "oa_error": skill_result.get("oa_error"),
         "rpa_verification": skill_result.get("rpa_verification"),
+        "license_no_review": skill_result.get("license_no_review"),
         "manual_review": {
             "status": review_result.manual_review.status.value,
             "decision": review_result.manual_review.action,
@@ -3204,6 +3205,7 @@ def _with_oa_callback_audit(
         **detail,
         "oa_error": skill_result.get("oa_error"),
         "rpa_verification": skill_result.get("rpa_verification"),
+        "license_no_review": skill_result.get("license_no_review"),
         "oa_callback": skill_result.get("oa_callback"),
         "oa_callback_history": list(skill_result.get("oa_callback_history") or []),
     }

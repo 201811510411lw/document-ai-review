@@ -162,6 +162,9 @@ def tobacco_consistency_rule_suggestion(
     details: Mapping[str, Any] | None = None,
 ) -> str:
     details = details or {}
+    if rule_code == "TOBACCO_LICENSE_RPA_VERIFICATION" and details.get("decision") == "manual_review":
+        reason = details.get("manual_review_reason") or "许可证号需人工复核"
+        return f"{reason}。请核对烟草证原件上的许可证号、识别结果与官网验真记录。"
     if rule_code == "TOBACCO_LICENSE_RPA_VERIFICATION" and details.get("rpa_status") == "NOT_FOUND":
         return "官网未查询到对应的烟草证，请核对许可证号和烟草证原件后重新提交。"
     if rule_code in _RULE_SUGGESTIONS:

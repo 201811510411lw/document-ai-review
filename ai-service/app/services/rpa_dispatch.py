@@ -148,8 +148,7 @@ class RpaDispatcher:
                 break
         return result
 
-    @staticmethod
-    def _retryable(attempt: DispatchAttempt, result: RpaVerificationResult) -> bool:
+    def _retryable(self, attempt: DispatchAttempt, result: RpaVerificationResult) -> bool:
         if result.status != RpaVerificationStatus.ERROR:
             return False
         if attempt.status in ("cancel", "stopped", "skipped"):
@@ -157,7 +156,8 @@ class RpaDispatcher:
         # A stop can race with start. Don't repeat an interrupted execution.
         if attempt.stop_requested_at and attempt.start_time:
             return False
-        return attempt.status in ("error", "finish")
+        # 双模型前置验真每个号码最多执行一次，不能用后一次执行覆盖技术异常。
+        return self.client.retry_execution_errors and attempt.status in ("error", "finish")
 
     def _submit(self, token: str, attempt: DispatchAttempt, certificate: str, name: str, requestid: str):
         for retry in (False, True):

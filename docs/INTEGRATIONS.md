@@ -87,9 +87,11 @@ OCR / LLM 可用于字段抽取、归一化、解释和结构化输出。最终�
 - 审核库按项目既有建表流程创建 `rpa_dispatch_claims` 和 `rpa_dispatch_attempts`。调用影刀前先保存幂等 UUID、任务与账号占用，收到影刀任务 UUID 后立即补记。派发历史仅展示脱敏账号，账号占用最长 15 分钟，未确认的任务占用不会自动解除。遇到 `RPA_DISPATCH_PENDING` 时按 `task_id` 核查派发记录和影刀运行详情，勿直接重新提交。
 
 - `AUTHENTIC`：任务完成且官网证据通过。
-- `NOT_FOUND`：官网明确查无记录。对于没有 `verify_status` 的 `finish` 任务，`parameter=false` 且 `result` 或 `exception` 输出项完整匹配“未找到符合条件结果！”时，无需官网请求 ID。允许首尾空白和中英文感叹号差异。检查 `result` 数组与 `robotParams.outputs` 中的同名项，若有冲突、非空 `error_message` 或任务消息（`remark` / `msg`），不做此推断。查无记录后停止派发，OA 自动驳回。
+- `NOT_FOUND`：官网明确查无记录。对于没有 `verify_status` 的 `finish` 任务，`parameter=false` 且 `result` 或 `exception` 输出项完整匹配“未找到符合条件结果！”时，无需官网请求 ID。允许首尾空白和中英文感叹号差异。检查 `result` 数组与 `robotParams.outputs` 中的同名项，若有冲突、非空 `error_message` 或任务消息（`remark` / `msg`），不做此推断。查无记录后停止该候选派发，未能确定唯一有效号时转人工。
 - `FAILED`：任务完成后的业务负面结果；`parameter=false` 还必须有非空 `responseId`。
 - `ERROR`：鉴权、配置、超时、协议或结果不完整等技术问题，不能表述为假证。
+
+复核模型由 `OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_REVIEW_MODEL` 配置，默认 `qwen3.5-ocr`。前置验真只在确认未执行时允许换机，已执行或执行状态不明时不得重派。两模型异号时，成功候选必须有官网返回号。仅从影刀 `result`、`robotParams.outputs` 及结构化结果的 `verified_license_no`、`official_license_no`、`official_certificate_no`、`license_no` 或 `许可证号` 读取，不能使用输入参数或 `certificate_no` 回填。
 
 不要通过本地测试触发真实 RPA。测试和离线验证应设置 `RPA_VERIFICATION_TOBACCO_ENABLED=false` 或使用替身。
 

@@ -141,17 +141,17 @@ OA callback 会把截图地址、Data URL 或裸 Base64 统一转换为裸 Base6
 逐项提供 `field`、`field_label`、`expected`、`actual`、`difference`、`rule_code`、
 `rule_name` 和 `message`，放行与驳回回调都会携带该列表。
 
-先识别烟草证并取得唯一候选的许可证号，再执行已启用的 RPA 官网验真。`FAILED`、
-`SUSPECTED`、`NOT_FOUND` 直接驳回；`ERROR` 或其他未完成状态返回技术异常；这些分支
-保存结果并停止后续营业执照识别及一致性校验，报告中的后续项目标记为未执行。
-只有验真通过才继续营业执照识别和一致性规则。RPA 未启用时保留跳过行为；许可证号缺失
-或候选冲突时不发起验真，交由完整性/证据规则处理。官网验真通过不代表最终审核通过。
+先用 `qwen3.8-max` 抽取烟草证，再用 `qwen3.5-ocr` 独立读取许可证号。两次识别同号时只验真一次，
+官网明确成功且无冲突才继续。异号时分别验真，只有一个候选成功且官网返回号与之相符、另一个明确为
+`FAILED`、`SUSPECTED` 或 `NOT_FOUND` 时，采用成功号码及其原文证据继续审核。
+无成功、双成功、超时、技术异常或无法确认结果均转人工，停止营业执照识别和一致性核对。
+未启用 RPA 时，同号可跳过验真，异号转人工。官网验真通过不代表最终审核通过。
 
 `decision` 取值：
 
 - `pass`：证据可靠且没有字段差异，表示自动审核通过；`pass_reason_text` 按单店或店中店模式
   说明 OCR 已完成并通过的字段校验范围，可直接写入 OA 通过备注。
-- `reject`：字段差异达到 4 项、烟草证明确已过期，或官网真伪核验明确失败；OA 退回申请人。
+- `reject`：字段差异达到 4 项或烟草证明确已过期；OA 退回申请人。
   自动拒绝摘要使用“`一致性核对未通过，共 N 项问题`”，`reject_reasons` 逐项保留
   `rule_code`、`rule_name`、`message`、`suggestion` 和完整 `details`，`reject_reason_text`
   提供可直接写入 OA 流转意见的合并文本。
@@ -161,7 +161,7 @@ OA callback 会把截图地址、Data URL 或裸 Base64 统一转换为裸 Base6
   人工处置通过独立流程接口执行。
 - `exception`：callback 传输层同时承载两类结果。`error.code=REVIEW_REQUIRES_MANUAL_REVIEW`
   且 `retryable=false` 时进入人工审批；其他情况表示 StarRocks、NAS、OCR、LLM、
-  持久化或 RPA 技术失败，OA 可根据 `data.error.retryable` 决定是否重试。领域结果仍分别保留
+  持久化等技术失败，OA 可根据 `data.error.retryable` 决定是否重试。领域结果仍分别保留
   `manual_review` 和 `exception`。
 
 控制台人工驳回和要求补件必须填写处理说明。人工处置使用企微会话映射出的 OA 用户身份，

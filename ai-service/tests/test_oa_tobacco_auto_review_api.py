@@ -729,6 +729,34 @@ class ChildReviewService:
         return _child_result(use_case_name, fields)
 
 
+class DualModelReviewService(ChildReviewService):
+    def __init__(
+        self,
+        *,
+        main_license_no: str | None = None,
+        review_license_no: str | None = None,
+    ):
+        self.calls = []
+        self.main_license_no = main_license_no
+        self.review_license_no = review_license_no
+
+    def review(self, review_input, use_case_name=None):
+        model = review_input.options.get("tobacco_license_ocr_model")
+        if use_case_name == "tobacco_license":
+            self.calls.append(model)
+            fields = _tobacco_fields()
+            if model == "qwen3.8-max" and self.main_license_no:
+                fields["license_no"] = self.main_license_no
+                fields["license_no_evidence"] = f"许可证号：{self.main_license_no}"
+            if model == "qwen3.5-ocr" and self.review_license_no:
+                fields["license_no"] = self.review_license_no
+                fields["license_no_evidence"] = f"许可证号：{self.review_license_no}"
+            result = _child_result(use_case_name, fields)
+            result.skill_result["extraction_metadata"] = {"llm_file_extractor": {"model": model}}
+            return result
+        return super().review(review_input, use_case_name)
+
+
 class StoreInStoreChildReviewService(ChildReviewService):
     def review(self, review_input, use_case_name=None):
         if (
@@ -2349,8 +2377,8 @@ def _stored(tmp_path, source):
 @pytest.mark.parametrize("entrypoint", ["oa", "console"])
 @pytest.mark.parametrize(
     "rpa_status,expected_decision",
-    [("FAILED", "reject"), ("SUSPECTED", "reject"), ("NOT_FOUND", "reject"),
-     ("ERROR", "exception"), ("RUNNING", "exception"), ("AUTHENTIC", "pass")],
+    [("FAILED", "manual_review"), ("SUSPECTED", "manual_review"), ("NOT_FOUND", "manual_review"),
+     ("ERROR", "manual_review"), ("RUNNING", "manual_review"), ("AUTHENTIC", "pass")],
 )
 def test_rpa_precedes_business_ocr_and_short_circuits_review(
     monkeypatch, tmp_path, entrypoint, rpa_status, expected_decision,
@@ -2413,46 +2441,144 @@ def test_rpa_precedes_business_ocr_and_short_circuits_review(
     response = invoke()
     result = repository.saved[-1]
     assert _oa_decision(result) == expected_decision
+    audit = result.skill_result["license_no_review"]
+    assert audit["candidates_same"] is True
+    assert len(audit["rpa_attempts"]) == 1
+    assert audit["rpa_attempts"][0]["verified_license_no"] is None
     if expected_decision == "pass":
-        assert events == ["tobacco_license", "rpa", "business_license", "consistency"]
+        assert events == ["tobacco_license", "tobacco_license", "rpa", "business_license", "consistency"]
         assert result.skill_result["rpa_verification"]["status"] == "AUTHENTIC"
         return
 
-    assert events == ["tobacco_license", "rpa"]
+    assert events == ["tobacco_license", "tobacco_license", "rpa"]
     assert result.skill_result["consistency_skipped"] is True
     assert [rule.rule_code for rule in result.rule_results] == ["TOBACCO_LICENSE_RPA_VERIFICATION"]
     payload = _oa_response(result)["data"]
     assert payload["field_differences"] == []
     assert payload["mismatch_count"] == 0
-    if expected_decision == "reject":
-        assert len(payload["reject_reasons"]) == 1
-        assert payload["reject_reason_text"]
-        assert result.needs_manual_review is False
-    else:
-        assert payload["error"]["code"] == "RPA_VERIFICATION_FAILED"
-        assert "reject_reasons" not in payload
+    assert payload["decision"] == "manual_review"
+    assert payload["needs_manual_review"] is True
+    assert payload["manual_review_reason_text"]
+    assert result.needs_manual_review is True
     report = _frontend_tobacco_report(_qc_tobacco_consistency_detail_from_result(result), detail=True)
     expected_rpa_status = "ERROR" if rpa_status == "RUNNING" else rpa_status
     assert report["rpa_verification"]["status"] == expected_rpa_status
     if rpa_status == "NOT_FOUND":
-        assert payload["reject_reason_text"] == "官网未查询到对应的烟草证，请核对许可证号和烟草证原件后重新提交。"
-        assert payload["summary"] == "官网未查询到对应的烟草证，已停止后续审核"
+        assert "官网未查询到" in payload["manual_review_reason_text"]
         report_rule = report["rule_results"][0]
-        assert report_rule["message"] == "官网未查询到对应的烟草证，已停止后续审核"
-        assert report_rule["suggestion"] == "官网未查询到对应的烟草证，请核对许可证号和烟草证原件后重新提交。"
-        if entrypoint == "console":
-            assert response["summary"] == "官网未查询到对应的烟草证，已停止后续审核"
+        assert "人工复核" in report_rule["message"]
     for field in ("name_match", "address_match", "person_match", "type_match", "validity_status"):
         assert report[field] == "未执行"
         if entrypoint == "console":
             assert response["report"][field] == "未执行"
-    assert report["overall_result"] == ("不通过" if expected_decision == "reject" else "异常")
+    assert report["overall_result"] == "待校验"
     if entrypoint == "oa":
         invoke()
-        assert events == ["tobacco_license", "rpa"]
+        assert events == ["tobacco_license", "tobacco_license", "rpa"]
 
 
-@pytest.mark.parametrize("problem", ["missing_number", "conflicting_candidates"])
+@pytest.mark.parametrize("entrypoint", ["oa", "console"])
+@pytest.mark.parametrize(
+    "first,second,selected",
+    [
+        ({"status": "NOT_FOUND"}, {"status": "AUTHENTIC", "verified_license_no": "440307139280"}, "440307139280"),
+        ({"status": "AUTHENTIC", "verified_license_no": "443037139280"}, {"status": "NOT_FOUND"}, "443037139280"),
+        ({"status": "NOT_FOUND"}, {"status": "AUTHENTIC"}, None),
+        ({"status": "NOT_FOUND"}, {"status": "AUTHENTIC", "verified_license_no": "OTHER"}, None),
+        ({"status": "AUTHENTIC", "verified_license_no": "443037139280"},
+         {"status": "AUTHENTIC", "verified_license_no": "440307139280"}, None),
+        ({"status": "FAILED"}, {"status": "SUSPECTED"}, None),
+        ({"status": "NOT_FOUND"}, {"status": "NOT_FOUND"}, None),
+        ({"status": "ERROR"}, {"status": "AUTHENTIC", "verified_license_no": "440307139280"}, None),
+        ({"status": "AUTHENTIC", "verified_license_no": "443037139280"}, TimeoutError(), None),
+        ({"status": "UNKNOWN"}, {"status": "AUTHENTIC", "verified_license_no": "440307139280"}, None),
+        ({"status": "NOT_FOUND", "verification_conflict": True},
+         {"status": "AUTHENTIC", "verified_license_no": "440307139280"}, None),
+        ({"status": "AUTHENTIC", "verified_license_no": "440307139280"},
+         {"status": "AUTHENTIC", "verified_license_no": "440307139280"}, None),
+    ],
+)
+def test_l05020144_dual_license_number_review(
+    monkeypatch, tmp_path, entrypoint, first, second, selected
+):
+    from app.api import tobacco_license_consistency as api
+    from app.api.wecom_frontend import _frontend_tobacco_report
+    from app.repositories.review_result_repository import _qc_tobacco_consistency_detail_from_result
+
+    sources = [
+        _source(role, index).model_copy(update={"store_code": "L05020144"})
+        for index, role in enumerate(("business_license", "tobacco_license"), 1001)
+    ]
+    repository = NewResultRepository()
+    service = DualModelReviewService(main_license_no="443037139280", review_license_no="440307139280")
+    calls = []
+
+    def verify(**kwargs):
+        number = kwargs["certificate_no"]
+        calls.append(number)
+        output = first if number == "443037139280" else second
+        if isinstance(output, Exception):
+            raise output
+        return {
+            "certificate_no": number, "job_uuid": f"job-{len(calls)}",
+            "evidence": "官网查询记录", "raw_yindao_response": {"internal": "hidden"},
+            **output,
+        }
+
+    shared = dict(
+        sql_client=object(), repository=repository, document_review_service=service,
+        file_store=StoredDocumentsFileStore([_stored(tmp_path, source) for source in sources]),
+    )
+    if entrypoint == "oa":
+        monkeypatch.setattr("app.services.oa_tobacco_auto_review.fetch_tobacco_license_source_files_by_request",
+                            lambda *args, **kwargs: sources)
+        monkeypatch.setattr("app.services.oa_tobacco_auto_review.execute_tobacco_rpa_verification", verify)
+        request = OaAutoReviewRequest(requestid=584412, store_code="L05020144",
+                                      franchisee_name="示例商行", workflow_id=614)
+        for _ in range(2):
+            response = create_oa_auto_review(request, _oa_client={"client": "oa"}, **shared)
+        assert response["data"]["decision"] == ("pass" if selected else "manual_review")
+    else:
+        monkeypatch.setattr(api, "fetch_latest_tobacco_license_source_files", lambda *args: sources)
+        monkeypatch.setattr(api, "execute_tobacco_rpa_verification", verify)
+        response = api.create_consistency_review(
+            api.CreateConsistencyReviewRequest(store_identifier="L05020144", franchisee_name="示例商行"),
+            _current_user={"username": "reviewer"}, **shared,
+        )
+        assert response["report"]["overall_result"] == ("通过" if selected else "待校验")
+        if selected:
+            assert response["report"]["tobacco_license_no"] == selected
+
+    result = repository.saved[-1]
+    audit = result.skill_result["license_no_review"]
+    report = _frontend_tobacco_report(_qc_tobacco_consistency_detail_from_result(result), detail=True)
+    assert report["license_no_review"] == audit
+    assert service.calls == ["qwen3.8-max", "qwen3.5-ocr"]
+    assert calls == ["443037139280", "440307139280"]
+    assert audit["candidates_same"] is False and audit["disagreement_reason"]
+    assert audit["main"]["license_no"] == "443037139280"
+    assert audit["reviewer"]["license_no_evidence"] == "许可证号：440307139280"
+    assert audit["reviewer"]["metadata"]["llm_file_extractor"]["model"] == "qwen3.5-ocr"
+    attempts = audit["rpa_attempts"]
+    assert len(attempts) == 2
+    assert attempts[0]["task_id"] == "job-1" and attempts[0]["evidence"] == "官网查询记录"
+    assert attempts[0]["verified_license_no"] == first.get("verified_license_no")
+    assert audit["selected_license_no"] == selected
+    callback = _oa_callback_response(result)["data"]
+    assert "raw_yindao_response" not in str(callback)
+    if selected:
+        fields = result.skill_result["comparison"]["tobacco_license"]
+        assert fields["license_no"] == report["tobacco_license_no"] == selected
+        assert fields["license_no_evidence"] == f"许可证号：{selected}"
+    else:
+        assert result.status == ReviewStatus.PENDING_MANUAL_REVIEW
+        assert result.needs_manual_review and audit["manual_review_reason"]
+        assert callback["decision"] == "exception" and callback["review_decision"] == "manual_review"
+        assert callback["error"]["retryable"] is False and callback["next_node_review_required"]
+        assert "reject_reasons" not in callback and report["consistency_skipped"]
+
+
+@pytest.mark.parametrize("problem", ["missing_number", "conflicting_candidates", "reviewer_timeout", "missing_review_number"])
 def test_precheck_does_not_guess_license_number(monkeypatch, tmp_path, problem):
     source_files = [_source("business_license", 1001), _source("tobacco_license", 1002)]
     if problem == "conflicting_candidates":
@@ -2465,7 +2591,11 @@ def test_precheck_does_not_guess_license_number(monkeypatch, tmp_path, problem):
         def review(self, review_input, use_case_name=None):
             result = super().review(review_input, use_case_name)
             if use_case_name == "tobacco_license":
-                result.skill_result["normalized_fields"]["license_no"] = None
+                reviewer = review_input.options.get("tobacco_license_ocr_model") == "qwen3.5-ocr"
+                if reviewer and problem == "reviewer_timeout":
+                    raise TimeoutError("reviewer timeout")
+                if reviewer or problem == "missing_number":
+                    result.skill_result["normalized_fields"]["license_no"] = None
             return result
 
     monkeypatch.setattr(
@@ -2480,10 +2610,12 @@ def test_precheck_does_not_guess_license_number(monkeypatch, tmp_path, problem):
         OaAutoReviewRequest(requestid=584412, store_code="00001", franchisee_name="示例商行", workflow_id=614),
         _oa_client={"client": "oa"}, sql_client=object(),
         file_store=StoredDocumentsFileStore(documents), repository=repository,
-        document_review_service=(MissingNumberReviewService() if problem == "missing_number" else ConflictingChildReviewService()),
+        document_review_service=(ConflictingChildReviewService() if problem == "conflicting_candidates"
+                                 else MissingNumberReviewService()),
     )
     assert calls == []
     assert response["data"]["decision"] == "manual_review"
+    assert repository.saved[-1].skill_result["license_no_review"]["decision"] == "manual_review"
 
 
 def test_console_precheck_verifies_confirmed_license_number(monkeypatch, tmp_path):
@@ -2494,7 +2626,7 @@ def test_console_precheck_verifies_confirmed_license_number(monkeypatch, tmp_pat
     repository = NewResultRepository()
     numbers = []
     monkeypatch.setattr(api, "fetch_latest_tobacco_license_source_files", lambda *args: source_files)
-    monkeypatch.setattr(api, "execute_tobacco_rpa_verification", lambda **kwargs: numbers.append(kwargs["certificate_no"]) or {"status": "FAILED"})
+    monkeypatch.setattr(api, "execute_tobacco_rpa_verification", lambda **kwargs: numbers.append(kwargs["certificate_no"]) or {"status": "FAILED", "certificate_no": kwargs["certificate_no"]})
     response = api.create_consistency_review(
         api.CreateConsistencyReviewRequest(
             store_identifier="00001", franchisee_name="示例商行",
@@ -2505,6 +2637,9 @@ def test_console_precheck_verifies_confirmed_license_number(monkeypatch, tmp_pat
         document_review_service=ChildReviewService(),
     )
     assert numbers == ["CORRECTED-001"]
+    audit = response["report"]["license_no_review"]
+    assert audit["main"]["license_no"] == "510100000001"
+    assert audit["confirmed_license_no"] == "CORRECTED-001"
     assert response["report"]["tobacco_license_no"] == "CORRECTED-001"
     assert repository.saved[-1].skill_result["tobacco_license_fields"]["license_no"] == "CORRECTED-001"
 

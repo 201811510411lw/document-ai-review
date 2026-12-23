@@ -397,6 +397,9 @@ class Settings(BaseModel):
     oa_auto_review_tobacco_license_qwen_ocr_model: str = os.environ.get(
         "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL", "qwen3.8-max"
     )
+    oa_auto_review_tobacco_license_qwen_review_model: str = os.environ.get(
+        "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_REVIEW_MODEL", "qwen3.5-ocr"
+    )
     wecom_corp_id: str = os.environ.get("WECOM_CORP_ID", "")
     wecom_agent_id: str = os.environ.get("WECOM_AGENT_ID", "")
     wecom_secret: str = os.environ.get("WECOM_SECRET", "")

@@ -701,3 +701,37 @@ def test_negative_parameter_without_receipt_is_technical(monkeypatch, clock):
 
     _mock_yindao(monkeypatch, post)
     assert _verify(("a",)).status == RpaVerificationStatus.ERROR
+
+
+@pytest.mark.parametrize("terminal", ["finish", "error"])
+def test_license_number_precheck_never_replaces_an_execution_error(monkeypatch, clock, terminal):
+    from types import SimpleNamespace
+
+    from app.services import tobacco_rpa_verification as precheck
+
+    started = []
+
+    def post(path, body):
+        if path == CLIENT_LIST:
+            return _clients(("first", "idle"), ("second", "idle"))
+        if path == JOB_START:
+            started.append(body)
+            return _job("job-149")
+        if path == JOB_QUERY:
+            return _job("job-149", status=terminal, startTime="2026-01-01T12:00:00",
+                        result=[{"name": "verify_status", "value": "ERROR"}])
+        raise AssertionError(path)
+
+    _mock_yindao(monkeypatch, post)
+    monkeypatch.setattr(precheck.settings, "rpa_verification_tobacco_enabled", True)
+    monkeypatch.setattr(precheck, "build_yindao_client", lambda **options: YindaoRpaClient(
+        api_base_url=BASE_URL, access_key_id="test-key", access_key_secret="test-secret",
+        robot_uuid="robot", account_names=("first", "second"), **options,
+    ))
+    payload = precheck.execute_tobacco_rpa_verification(
+        result=SimpleNamespace(skill_result={}), task_id="review-149", certificate_no="440307139280",
+        store_name="测试门店", requestid="149",
+    )
+    assert len(started) == 1
+    assert payload["job_uuid"] == "job-149"
+    assert payload["status"] == "ERROR"

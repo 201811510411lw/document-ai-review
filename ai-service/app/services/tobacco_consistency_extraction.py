@@ -3,8 +3,13 @@ import unicodedata
 from collections.abc import Iterable
 from typing import Any, Protocol
 
-from app.models import ReviewDocumentInput, ReviewInput, ReviewResult
+from app.core.config import settings
+from app.models import ReviewDocumentInput, ReviewInput, ReviewResult, ReviewStatus
 from app.services.tobacco_license_files import TobaccoLicenseStoredDocument
+from app.workflows.tobacco_license_consistency_review.license_number import (
+    LicenseNumberReview,
+    LicenseReading,
+)
 
 
 class DocumentReviewService(Protocol):
@@ -31,6 +36,49 @@ _MANUAL_OVERRIDE_FIELDS = {
 }
 
 
+def extract_tobacco_candidates(
+    documents: Iterable[TobaccoLicenseStoredDocument],
+    *,
+    review_service: DocumentReviewService,
+    store_identifier: str,
+    confirmed_fields: dict[str, Any] | None = None,
+) -> tuple[dict[str, ReviewResult], dict[str, str], LicenseNumberReview]:
+    tobacco = [doc for doc in documents if doc.source.document_role == "tobacco_license"]
+    primary = settings.oa_auto_review_tobacco_license_qwen_ocr_model.strip() or "qwen3.8-max"
+    secondary = settings.oa_auto_review_tobacco_license_qwen_review_model.strip() or "qwen3.5-ocr"
+    results, errors = extract_consistency_document_results(
+        tobacco, review_service=review_service, store_identifier=store_identifier,
+        tobacco_license_ocr_model=primary,
+    )
+    checks, check_errors = extract_consistency_document_results(
+        tobacco, review_service=review_service, store_identifier=store_identifier,
+        tobacco_license_ocr_model=secondary, number_review=True,
+    )
+    review = LicenseNumberReview(
+        main_model=primary, review_model=secondary,
+        main=_reading(results.get("tobacco_license"), errors),
+        reviewer=_reading(checks.get("tobacco_license"), check_errors),
+        confirmed_license_no=str((confirmed_fields or {}).get("license_no") or "").strip() or None,
+    )
+    if errors or not results.get("tobacco_license") or not (review.main.license_no or review.confirmed_license_no):
+        review.decide()
+    return results, errors, review
+
+
+def _reading(result: ReviewResult | None, errors: dict[str, str]) -> LicenseReading:
+    fields = _review_result_fields(result)
+    payload = _review_payload(result)
+    return LicenseReading(
+        license_no=str(fields.get("license_no") or "").strip() or None,
+        license_no_evidence=fields.get("license_no_evidence"),
+        metadata=payload.get("extraction_metadata") or {},
+        extraction_failed=(
+            bool(errors) or result is None or result.status == ReviewStatus.FAILED
+            or result.document_type != "tobacco_license"
+        ),
+    )
+
+
 def extract_consistency_document_results(
     stored_documents: Iterable[TobaccoLicenseStoredDocument],
     *,
@@ -38,6 +86,7 @@ def extract_consistency_document_results(
     store_identifier: str,
     initial_results: dict[str, ReviewResult] | None = None,
     tobacco_license_ocr_model: str | None = None,
+    number_review: bool = False,
 ) -> tuple[dict[str, ReviewResult], dict[str, str]]:
     """Review the current OA attachments using their document-specific workflow."""
     candidates: dict[str, list[ReviewResult]] = {
@@ -58,6 +107,9 @@ def extract_consistency_document_results(
                 document_type=document_type,
                 tobacco_license_ocr_model=tobacco_license_ocr_model,
             )
+            if number_review:
+                # ReviewService 用 record_id 生成持久化任务 ID，复核不能覆盖主模型结果。
+                review_input.source["record_id"] += "-number-review"
             try:
                 result = review_service.review(
                     review_input,
@@ -116,16 +168,20 @@ def resolved_consistency_fields(
 
 
 def _review_result_fields(review_result: ReviewResult | None) -> dict[str, Any]:
+    payload = _review_payload(review_result)
+    fields = payload.get("normalized_fields") or payload.get("extracted_fields") or {}
+    return dict(fields) if isinstance(fields, dict) else {}
+
+
+def _review_payload(review_result: ReviewResult | None) -> dict[str, Any]:
     if review_result is None:
         return {}
     skill_result = review_result.skill_result
-    payload = (
+    return (
         skill_result
         if isinstance(skill_result, dict)
         else skill_result.model_dump(mode="json")
     )
-    fields = payload.get("normalized_fields") or payload.get("extracted_fields") or {}
-    return dict(fields) if isinstance(fields, dict) else {}
 
 
 def _distinct_review_results(

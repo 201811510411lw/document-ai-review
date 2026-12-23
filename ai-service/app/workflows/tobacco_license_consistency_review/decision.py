@@ -62,6 +62,13 @@ def oa_review_decision(result: ReviewResult) -> OaReviewDecision:
             return "manual_review"
     if result.status == ReviewStatus.FAILED:
         return "exception"
+    license_no_review = (
+        result.skill_result.get("license_no_review")
+        if isinstance(result.skill_result, dict)
+        else None
+    )
+    if isinstance(license_no_review, dict) and license_no_review.get("decision") == "manual_review":
+        return "manual_review"
 
     rpa_info = (
         result.skill_result.get("rpa_verification")

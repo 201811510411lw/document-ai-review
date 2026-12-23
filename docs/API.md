@@ -332,8 +332,15 @@ GET /api/v1/tobacco-license/rpa-verify/{task_id}
 | `AUTHENTIC` | 官网请求完成且验真通过 | 可作为正向证据 |
 | `FAILED` | 官网请求完成但验真未通过 | 业务负面结果，进入人工处理 |
 | `SUSPECTED` | 返回信息不一致 | 业务负面结果，进入人工处理 |
-| `NOT_FOUND` | 官网未查询到证照 | 停止重试，OA 自动驳回，提示核对许可证号和原件 |
+| `NOT_FOUND` | 官网未查询到证照 | 停止该候选重试，无法确定唯一有效号时转人工 |
 | `ERROR` | 任务未可靠完成或技术链路异常 | 可重试，不能宣称证照为假 |
+
+OA 和控制台审核详情 `GET /api/tobacco/reports/{task_id}` 的 `report.license_no_review` 保留以下信息，旧报告可能缺失该字段。
+
+- `main_model`、`review_model` 和对应的 `main`、`reviewer`，各自包含 `license_no`、`license_no_evidence` 和 `metadata`。
+- `candidates_same`、`disagreement_reason` 和可选的控制台确认值 `confirmed_license_no`。
+- `rpa_attempts[]` 中的送验号 `candidate_license_no`、影刀任务 UUID `task_id`、`status`、官网返回号 `verified_license_no`、`evidence`、截图及脱敏派发记录。未取得任务 UUID 或官网返回号时相应值为空。
+- `decision` 区分处理中、单候选采用、双候选择一、转人工和未启用验真，`selected_license_no` 或 `manual_review_reason` 记录结论。模型明细不写入 OA 回调。
 
 影刀任务 `finish` 且没有显式 `verify_status` 时，若 `parameter=false`，
 `result` 或 `exception` 输出项明确返回“未找到符合条件结果！”，两项非空时含义一致且

@@ -93,6 +93,9 @@
               <div v-else-if="rpaStatus === 'IN_PROGRESS'" class="rpa-status rpa-pending">
                 <van-loading size="14" /> 验真实时结果查询中…
               </div>
+              <div v-else-if="licenseNoReviewManual" class="rpa-status rpa-warn">
+                <van-icon name="warning-o" /> 双模型候选结果未形成自动结论，待人工复核
+              </div>
               <div v-else-if="rpaPrecheckFailure" class="rpa-status rpa-warn">
                 <van-icon name="warning-o" /> {{ rpaPrecheckFailure }}
               </div>
@@ -149,17 +152,63 @@
               <div v-if="rpaVerifiedAt"><span>验真时间</span><strong>{{ rpaVerifiedAt }}</strong></div>
               <div v-if="rpaError" class="wide"><span>结果说明</span><strong class="rpa-error-text">{{ rpaError }}</strong></div>
             </div>
-            <p class="evidence-hint">官网验真由系统自动执行一次，结果与截图仅作审核依据，页面不提供重复验真入口。</p>
+            <section v-if="licenseNoReview" class="license-review" aria-label="许可证号双模型复核">
+              <header class="license-review__header">
+                <div>
+                  <span>许可证号复核</span>
+                  <strong>双模型识别与官网候选验真</strong>
+                </div>
+                <van-tag v-if="licenseNoReviewDecision" :type="licenseNoReviewManual ? 'warning' : 'primary'" plain>{{ licenseNoReviewDecision }}</van-tag>
+              </header>
+              <div v-if="licenseNoReviewModelsView.length" class="license-review__models">
+                <article v-for="model in licenseNoReviewModelsView" :key="`${model.role}-${model.model}`" class="license-review__model">
+                  <div class="license-review__model-head">
+                    <strong>{{ model.role }}</strong>
+                    <span>{{ model.model }}</span>
+                  </div>
+                  <dl>
+                    <div><dt>识别值</dt><dd>{{ model.license_no }}</dd></div>
+                    <div><dt>原文证据</dt><dd>{{ model.evidence }}</dd></div>
+                  </dl>
+                  <details v-if="Object.keys(model.metadata || {}).length">
+                    <summary>模型元数据</summary>
+                    <pre>{{ formatAuditJson(model.metadata) }}</pre>
+                  </details>
+                </article>
+              </div>
+              <p v-if="licenseNoReview.disagreement_reason" class="license-review__reason">模型分歧：{{ licenseNoReview.disagreement_reason }}</p>
+              <p v-if="licenseNoReview.confirmed_license_no && !licenseNoReviewManual" class="license-review__confirmed">人工确认采用许可证号：{{ licenseNoReview.confirmed_license_no }}</p>
+              <div v-if="licenseNoReviewAttemptsView.length" class="license-review__attempts">
+                <h4>RPA 验真尝试</h4>
+                <div class="license-review__attempt" v-for="(attempt, index) in licenseNoReviewAttemptsView" :key="attempt.key">
+                  <span class="license-review__attempt-index">{{ index + 1 }}</span>
+                  <dl>
+                    <div><dt>候选号</dt><dd>{{ attempt.candidate_license_no }}</dd></div>
+                    <div><dt>状态</dt><dd>{{ attempt.status }}</dd></div>
+                    <div><dt>官网返回号</dt><dd>{{ attempt.verified_license_no }}</dd></div>
+                    <div v-if="attempt.task_id"><dt>任务 ID</dt><dd>{{ attempt.task_id }}</dd></div>
+                    <div v-if="attempt.evidence"><dt>结果证据</dt><dd>{{ attempt.evidence }}</dd></div>
+                    <div v-if="attempt.error_message"><dt>异常说明</dt><dd>{{ attempt.error_message }}</dd></div>
+                    <div v-if="safeLicenseReviewUrl(attempt.screenshot_url)"><dt>官网截图</dt><dd><van-button size="mini" plain type="primary" @click="openScreenshotViewer(attempt.screenshot_url)">打开截图</van-button></dd></div>
+                  </dl>
+                </div>
+              </div>
+              <p v-if="licenseNoReview.manual_review_reason" class="license-review__reason">{{ licenseNoReview.manual_review_reason }}</p>
+            </section>
+            <p v-if="licenseNoReview" class="evidence-hint">双模型识别值、原文证据和每次候选尝试均保留用于人工复核。</p>
           </section>
 
           <section class="evidence-col evidence-col--fields">
-            <h3 class="evidence-col__title"><span>字段对照</span><small>{{ isReportProcessing(report) ? '等待识别' : `${mismatchCount} 项异常` }}</small></h3>
+            <h3 class="evidence-col__title"><span>字段对照</span><small>{{ isReportProcessing(report) ? '等待识别' : (consistencySkipped ? '未执行' : `${mismatchCount} 项异常`) }}</small></h3>
             <van-notice-bar
               v-if="isReportProcessing(report)"
               left-icon="clock-o"
               color="#526979"
               background="#f5f8f9"
             >证照字段正在识别，完成后展示主体名称、经营场所和负责人核对结果。</van-notice-bar>
+            <van-notice-bar v-else-if="consistencySkipped" left-icon="info-o" wrapable :scrollable="false">
+              官网验真未能确认许可证号，尚未执行证照字段核对。
+            </van-notice-bar>
             <div v-else class="field-compare">
               <div class="field-compare__head" aria-hidden="true">
                 <span>字段</span><span>营业执照</span><span>烟草证</span><span>结论</span>
@@ -401,6 +450,7 @@ import {
 } from '@/features/tobacco/oaCallbackAudit.js'
 import { reviewCheckItems, useTobaccoManualReview } from '@/features/tobacco/manualReview.js'
 import { resolveRpaCertificateNo, resolveRpaPrecheckFailure } from '@/features/tobacco/rpaVerification'
+import { licenseNoReviewAttempts, licenseNoReviewModels, resolveLicenseNoReview, safeLicenseReviewUrl } from '@/features/tobacco/licenseNoReview.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -479,7 +529,7 @@ const comparisonFields = computed(() => {
     { key: 'validity', label: '有效期', verdict: item.validity_status || '待校验', passed: item.validity_status === '未过期', values: [{ label: '烟草证', value: item.validity_status }] },
   ]
 })
-const mismatchCount = computed(() => comparisonFields.value.filter((item) => !item.passed).length)
+const mismatchCount = computed(() => consistencySkipped.value ? 0 : comparisonFields.value.filter((item) => !item.passed).length)
 
 // 字段对照表按来源固定取值，缺失来源（如有效期只有烟草证）显示为“-”。
 function fieldValue(field, label) {
@@ -535,6 +585,7 @@ const keyIssues = computed(() => {
 
 const actionHint = computed(() => {
   if (manualOutcome.value?.hint) return manualOutcome.value.hint
+  if (licenseNoReviewManual.value) return '请对照烟草证原件、两个模型的识别证据和官网验真记录，人工确认许可证号。'
   if (rpaPrecheckFailure.value) return '请先修复 OA 附件来源或 NAS 挂载，再使用新提交重新审核。'
   if (rpaStatus.value === 'NOT_FOUND') return '建议先核对许可证号识别是否正确，必要时修正编码后重新验真。'
   if (['SUSPECTED', 'FAILED'].includes(rpaStatus.value)) return '官网信息与上传证照不一致，建议核对原件后人工处理。'
@@ -566,18 +617,35 @@ const viewerNavigation = computed(() => {
 })
 
 // ── RPA 验真 ──
-const rpaStatus = computed(() => rpaVerification.value?.status || report.value?.rpa_verification?.status)
-const rpaCertificateNo = computed(() => resolveRpaCertificateNo(report.value, rpaVerification.value))
+const rpaStatus = computed(() => licenseNoReviewManual.value ? '' : (rpaVerification.value?.status || report.value?.rpa_verification?.status))
+const rpaCertificateNo = computed(() => licenseNoReviewManual.value ? '' : resolveRpaCertificateNo(report.value, rpaVerification.value))
 const rpaVerifiedAt = computed(() => {
+  if (licenseNoReviewManual.value) return null
   const raw = rpaVerification.value?.verified_at || report.value?.rpa_verification?.verified_at
   return raw ? formatReportTime(raw) : null
 })
-const rpaScreenshotUrl = computed(() => rpaVerification.value?.screenshot_url || report.value?.rpa_verification?.screenshot_url)
+const rpaScreenshotUrl = computed(() => licenseNoReviewManual.value ? '' : safeLicenseReviewUrl(rpaVerification.value?.screenshot_url || report.value?.rpa_verification?.screenshot_url))
 const rpaError = computed(() => rpaVerification.value?.error_message || report.value?.rpa_verification?.error_message)
 const rpaStatusLabel = computed(() => {
+  if (licenseNoReviewManual.value) return '需要人工复核'
   if (rpaPrecheckFailure.value) return '未进入验真'
   if (!rpaStatus.value && rpaCapability.value && !rpaCapability.value.enabled) return '未启用'
   return rpaVerification.value?.result_label || report.value?.rpa_verification?.result_label || '未验真'
+})
+const licenseNoReview = computed(() => resolveLicenseNoReview(report.value))
+const licenseNoReviewModelsView = computed(() => licenseNoReviewModels(licenseNoReview.value))
+const licenseNoReviewAttemptsView = computed(() => licenseNoReviewAttempts(licenseNoReview.value))
+const licenseNoReviewManual = computed(() => licenseNoReview.value?.decision === 'manual_review')
+const consistencySkipped = computed(() => Boolean(report.value?.consistency_skipped ?? licenseNoReviewManual.value))
+const licenseNoReviewDecision = computed(() => {
+  const review = licenseNoReview.value
+  if (!review) return ''
+  if (review.decision === 'manual_review') return '候选结果需人工复核'
+  if (review.confirmed_license_no || review.selected_license_no) return `最终采用 ${review.confirmed_license_no || review.selected_license_no}`
+  if (review.decision === 'pending') return '正在复核'
+  if (review.decision === 'disabled') return '官网验真未启用'
+  if (review.candidates_same === true) return '两个模型结果一致'
+  return ''
 })
 
 // ── 原件与官网截图并排对照：左右两侧都可自由选择对照材料 ──
@@ -792,9 +860,10 @@ async function stepViewer(delta) {
   if (next) await showViewerItem(next)
 }
 
-function openScreenshotViewer() {
-  if (!rpaScreenshotUrl.value) return
-  if (screenshotFailed.value) {
+function openScreenshotViewer(attemptUrl) {
+  const url = safeLicenseReviewUrl(attemptUrl || rpaScreenshotUrl.value)
+  if (!url) return
+  if (!attemptUrl && screenshotFailed.value) {
     window.open(rpaScreenshotUrl.value, '_blank', 'noopener')
     return
   }
@@ -802,7 +871,7 @@ function openScreenshotViewer() {
     open: true,
     name: '官网验真截图',
     kind: 'image',
-    url: rpaScreenshotUrl.value,
+    url,
     path: '',
     owned: false,
   }
@@ -1094,5 +1163,34 @@ function ruleFieldDetail(rule) {
   .rpa-meta { grid-template-columns: 1fr; }
   .rpa-meta .wide { grid-column: span 1; }
   .evidence-viewer > header { flex-direction: column; align-items: stretch; }
+}
+
+.license-review { margin-top: 12px; padding: 12px; border: 1px solid var(--tobacco-line); border-radius: 6px; background: var(--tobacco-surface-muted); }
+.license-review__header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.license-review__header span, .license-review__header strong { display: block; }
+.license-review__header span { color: var(--tobacco-muted); font-size: 11px; }
+.license-review__header strong { margin-top: 2px; color: var(--tobacco-ink); font-size: 13px; }
+.license-review__models { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.license-review__model { min-width: 0; padding: 10px; border: 1px solid var(--tobacco-line); border-radius: 5px; background: #fff; }
+.license-review__model-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.license-review__model-head strong { color: var(--tobacco-ink); font-size: 12px; }
+.license-review__model-head span { color: var(--tobacco-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; }
+.license-review dl { margin: 8px 0 0; }
+.license-review dl div { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 6px; padding: 3px 0; }
+.license-review dt { color: var(--tobacco-muted); font-size: 11px; }
+.license-review dd { margin: 0; color: #30485d; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.license-review details { margin-top: 6px; border-top: 1px solid var(--tobacco-line); }
+.license-review summary { padding-top: 6px; color: var(--tobacco-accent); cursor: pointer; font-size: 11px; }
+.license-review pre { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 4px; background: #17232c; color: #dbe8ee; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.license-review__attempts { margin-top: 10px; }
+.license-review__attempts h4 { margin: 0 0 6px; color: var(--tobacco-ink); font-size: 12px; }
+.license-review__attempt { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid var(--tobacco-line); }
+.license-review__attempt-index { display: grid; width: 20px; height: 20px; flex: 0 0 20px; place-items: center; border-radius: 50%; background: #e5eef2; color: var(--tobacco-accent); font-size: 10px; }
+.license-review__attempt dl { flex: 1; margin: 0; }
+.license-review__reason { margin: 8px 0 0; padding: 8px; border-radius: 4px; background: #fff7e6; color: #7a6500; font-size: 11px; line-height: 1.5; }
+.license-review__confirmed { margin: 8px 0 0; padding: 8px; border-radius: 4px; background: #eef8f1; color: #27784c; font-size: 11px; line-height: 1.5; }
+@media (max-width: 600px) {
+  .license-review__models { grid-template-columns: 1fr; }
+  .license-review__header { align-items: flex-start; flex-direction: column; }
 }
 </style>

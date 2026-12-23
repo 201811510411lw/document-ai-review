@@ -5,7 +5,6 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
 from app.integrations.starrocks.tobacco_license_sources import (
     SqlFetchClient,
     TobaccoLicenseSourceFile,
@@ -24,6 +23,7 @@ from app.models import (
 from app.services.tobacco_consistency_extraction import (
     DocumentReviewService,
     extract_consistency_document_results,
+    extract_tobacco_candidates,
     resolved_consistency_fields,
 )
 from app.services.tobacco_license_files import (
@@ -352,13 +352,9 @@ class OaTobaccoAutoReviewService:
             command.requestid,
         )
         # 许可证号必须来自烟草证；验真前不识别营业执照。
-        document_results, extraction_errors = extract_consistency_document_results(
-            [doc for doc in stored_documents if doc.source.document_role == "tobacco_license"],
-            review_service=self._document_review_service,
+        document_results, extraction_errors, number_review = extract_tobacco_candidates(
+            stored_documents, review_service=self._document_review_service,
             store_identifier=command.store_code,
-            tobacco_license_ocr_model=(
-                settings.oa_auto_review_tobacco_license_qwen_ocr_model
-            ),
         )
         rpa_result = None
         rpa_started = False
@@ -368,7 +364,10 @@ class OaTobaccoAutoReviewService:
                 claim = self._persist_running_stage(
                     claim,
                     summary="烟草证许可证号已识别，正在进行官网验真",
-                    skill_result={"tobacco_license_fields": tobacco_fields},
+                    skill_result={
+                        "tobacco_license_fields": tobacco_fields,
+                        "license_no_review": number_review.model_dump(mode="json"),
+                    },
                 )
                 precheck_context = ReviewInputContext(
                     task_id=task_id,
@@ -389,16 +388,27 @@ class OaTobaccoAutoReviewService:
                     ruleset_version=tobacco_license_consistency_review_use_case.ruleset_version,
                 )
                 logger.info("[OA自动审核][RPA前置验真开始] task_id=%s", task_id)
+
+                def save_candidate_progress() -> None:
+                    nonlocal claim, rpa_started
+                    rpa_started = True
+                    claim = self._persist_running_stage(
+                        claim, summary="首个候选已验真，正在核验第二个许可证号",
+                        skill_result={"license_no_review": number_review.model_dump(mode="json")},
+                    )
+
                 rpa_result = run_tobacco_rpa_precheck(
                     input_context=precheck_context,
                     tobacco_result=document_results.get("tobacco_license"),
+                    review=number_review,
+                    save_progress=save_candidate_progress,
                     verify=execute_tobacco_rpa_verification,
                 )
-                rpa_started = rpa_result is not None
+                rpa_started = bool(number_review.rpa_attempts)
                 logger.info(
                     "[OA自动审核][RPA前置验真完成] task_id=%s status=%s",
                     task_id,
-                    rpa_result.skill_result["rpa_verification"]["status"] if rpa_result else "DISABLED",
+                    number_review.decision,
                 )
                 if rpa_result is not None:
                     rpa_result.skill_result["oa_claim"] = claim.skill_result.get("oa_claim", {})
@@ -409,7 +419,11 @@ class OaTobaccoAutoReviewService:
                 claim = self._persist_running_stage(
                     claim,
                     summary=("官网验真通过，正在识别营业执照" if rpa_started else "官网验真未启用，正在识别营业执照"),
-                    skill_result={"rpa_verification": rpa_result.skill_result["rpa_verification"]} if rpa_result else {},
+                    skill_result={
+                        "rpa_verification": rpa_result.skill_result["rpa_verification"] if rpa_result else None,
+                        "license_no_review": number_review.model_dump(mode="json"),
+                        "tobacco_license_fields": number_review.resolved_fields(tobacco_fields),
+                    },
                 )
             except OaReviewClaimLostError:
                 return _claim_lost(task_id)
@@ -426,9 +440,6 @@ class OaTobaccoAutoReviewService:
             review_service=self._document_review_service,
             store_identifier=command.store_code,
             initial_results=document_results,
-            tobacco_license_ocr_model=(
-                settings.oa_auto_review_tobacco_license_qwen_ocr_model
-            ),
         )
         extraction_errors.update(business_errors)
         logger.info(
@@ -534,6 +545,7 @@ class OaTobaccoAutoReviewService:
                     "franchisee_business_license"
                 ),
                 "tobacco_license_result": document_results.get("tobacco_license"),
+                "tobacco_license_fields": number_review.resolved_fields(tobacco_fields),
             },
         )
         input_context = ReviewInputContext(
@@ -574,6 +586,7 @@ class OaTobaccoAutoReviewService:
             if rpa_result is not None:
                 result.skill_result["rpa_verification"] = rpa_result.skill_result["rpa_verification"]
                 result.audit_events = [*rpa_result.audit_events, *result.audit_events]
+            result.skill_result["license_no_review"] = number_review.model_dump(mode="json")
             result = result.model_copy(
                 update={
                     "skill_result": {

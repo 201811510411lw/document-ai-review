@@ -1018,6 +1018,7 @@ def _frontend_tobacco_report(row: dict[str, Any], *, detail: bool = False) -> di
         "oa": oa if detail and oa else None,
         "oa_error": oa_error if detail and oa_error else None,
         "rpa_verification": row.get("rpa_verification") if detail else None,
+        "license_no_review": row.get("license_no_review") if detail else None,
         "oa_callback": row.get("oa_callback") if detail else None,
         "oa_callback_history": row.get("oa_callback_history") if detail else None,
     }
