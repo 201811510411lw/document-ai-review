@@ -85,12 +85,12 @@ def test_oa_tobacco_license_model_override_is_forwarded(tmp_path):
         documents,
         review_service=service,
         store_identifier="B65230024",
-        tobacco_license_ocr_model="qwen3.8-max",
+        tobacco_license_ocr_model="qwen4-max",
     )
 
     assert service.calls[0][0].options == {
         "skip_rpa_verification": True,
-        "tobacco_license_ocr_model": "qwen3.8-max",
+        "tobacco_license_ocr_model": "qwen4-max",
     }
 
 

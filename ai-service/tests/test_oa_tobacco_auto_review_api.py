@@ -745,7 +745,7 @@ class DualModelReviewService(ChildReviewService):
         if use_case_name == "tobacco_license":
             self.calls.append(model)
             fields = _tobacco_fields()
-            if model == "qwen3.8-max" and self.main_license_no:
+            if model == "qwen4-max" and self.main_license_no:
                 fields["license_no"] = self.main_license_no
                 fields["license_no_evidence"] = f"许可证号：{self.main_license_no}"
             if model == "qwen3.5-ocr" and self.review_license_no:
@@ -2498,6 +2498,7 @@ def test_rpa_precedes_business_ocr_and_short_circuits_review(
          {"status": "AUTHENTIC", "verified_license_no": "440307139280"}, None),
     ],
 )
+@pytest.mark.usefixtures("default_tobacco_models")
 def test_l05020144_dual_license_number_review(
     monkeypatch, tmp_path, entrypoint, first, second, selected
 ):
@@ -2553,7 +2554,7 @@ def test_l05020144_dual_license_number_review(
     audit = result.skill_result["license_no_review"]
     report = _frontend_tobacco_report(_qc_tobacco_consistency_detail_from_result(result), detail=True)
     assert report["license_no_review"] == audit
-    assert service.calls == ["qwen3.8-max", "qwen3.5-ocr"]
+    assert service.calls == ["qwen4-max", "qwen3.5-ocr"]
     assert calls == ["443037139280", "440307139280"]
     assert audit["candidates_same"] is False and audit["disagreement_reason"]
     assert audit["main"]["license_no"] == "443037139280"
@@ -2587,6 +2588,7 @@ def test_l05020144_dual_license_number_review(
         ("51010011117A", "５１０１００１１１１７０", None),
     ],
 )
+@pytest.mark.usefixtures("default_tobacco_models")
 def test_oa_only_verifies_twelve_digit_candidates(monkeypatch, tmp_path, main, reviewer, expected):
     sources = [_source("business_license", 1001), _source("tobacco_license", 1002)]
     repository = NewResultRepository()
@@ -2623,6 +2625,7 @@ def test_oa_only_verifies_twelve_digit_candidates(monkeypatch, tmp_path, main, r
 
 
 @pytest.mark.parametrize("problem", ["missing_number", "conflicting_candidates", "reviewer_timeout", "missing_review_number"])
+@pytest.mark.usefixtures("default_tobacco_models")
 def test_precheck_does_not_guess_license_number(monkeypatch, tmp_path, problem):
     source_files = [_source("business_license", 1001), _source("tobacco_license", 1002)]
     if problem == "conflicting_candidates":

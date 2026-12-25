@@ -7,12 +7,12 @@ import {
 } from '../src/features/tobacco/licenseNoReview.js'
 
 const review = {
-  main_model: 'qwen3.8-max',
+  main_model: 'qwen4-max',
   review_model: 'qwen3.5-ocr',
   main: {
     license_no: '443037139280',
     license_no_evidence: '许可证号：443037139280',
-    metadata: { model: 'qwen3.8-max', attempts: 2 },
+    metadata: { model: 'qwen4-max', attempts: 2 },
   },
   reviewer: {
     license_no: '440307139280',
@@ -31,8 +31,8 @@ assert.equal(resolveLicenseNoReview({}), null)
 
 assert.deepEqual(licenseNoReviewModels(review), [
   {
-    model: 'qwen3.8-max', role: '主模型', license_no: '443037139280',
-    evidence: '许可证号：443037139280', metadata: { model: 'qwen3.8-max', attempts: 2 },
+    model: 'qwen4-max', role: '主模型', license_no: '443037139280',
+    evidence: '许可证号：443037139280', metadata: { model: 'qwen4-max', attempts: 2 },
   },
   {
     model: 'qwen3.5-ocr', role: '复核模型', license_no: '440307139280',

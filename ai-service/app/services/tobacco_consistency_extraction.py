@@ -3,7 +3,7 @@ import unicodedata
 from collections.abc import Iterable
 from typing import Any, Protocol
 
-from app.core.config import settings
+from app.core.config import DEFAULT_OA_TOBACCO_LICENSE_OCR_MODEL, settings
 from app.models import ReviewDocumentInput, ReviewInput, ReviewResult, ReviewStatus
 from app.services.tobacco_license_files import TobaccoLicenseStoredDocument
 from app.workflows.tobacco_license_consistency_review.license_number import (
@@ -44,7 +44,10 @@ def extract_tobacco_candidates(
     confirmed_fields: dict[str, Any] | None = None,
 ) -> tuple[dict[str, ReviewResult], dict[str, str], LicenseNumberReview]:
     tobacco = [doc for doc in documents if doc.source.document_role == "tobacco_license"]
-    primary = settings.oa_auto_review_tobacco_license_qwen_ocr_model.strip() or "qwen3.8-max"
+    primary = (
+        settings.oa_auto_review_tobacco_license_qwen_ocr_model.strip()
+        or DEFAULT_OA_TOBACCO_LICENSE_OCR_MODEL
+    )
     secondary = settings.oa_auto_review_tobacco_license_qwen_review_model.strip() or "qwen3.5-ocr"
     results, errors = extract_consistency_document_results(
         tobacco, review_service=review_service, store_identifier=store_identifier,

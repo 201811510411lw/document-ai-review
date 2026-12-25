@@ -13,13 +13,24 @@ def pytest_configure():
     os.environ.setdefault("REVIEW_RESULT_MYSQL_DATABASE", "document_ai_review")
 
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.models import RiskLevel, RuleResult
 from app.tools.vision_adapter import FakeVisionAdapter
 from app.workflows.business_license import nodes as business_license_nodes
 from app.workflows.food_license import nodes as food_license_nodes
 from app.workflows.food_production_license import nodes as food_production_license_nodes
 from app.workflows.qc_document import workflow as qc_document_workflow
+
+
+@pytest.fixture
+def default_tobacco_models(monkeypatch):
+    from app.services import tobacco_consistency_extraction
+
+    monkeypatch.delenv("OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL", raising=False)
+    monkeypatch.delenv("OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_REVIEW_MODEL", raising=False)
+    configured = Settings()
+    monkeypatch.setattr(tobacco_consistency_extraction, "settings", configured)
+    return configured
 
 
 @pytest.fixture(autouse=True)

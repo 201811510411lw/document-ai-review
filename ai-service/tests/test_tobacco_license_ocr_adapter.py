@@ -1,5 +1,6 @@
 from io import BytesIO
 
+import pytest
 from PIL import Image
 
 from app.tools.tobacco_license_ocr_adapter import QwenOcrTobaccoLicenseAdapter
@@ -97,7 +98,10 @@ def test_tobacco_adapter_skips_rotation_retry_when_disabled(monkeypatch):
     assert result["metadata"]["selected_rotation"] == 0
 
 
-def test_dual_readings_use_independent_qwen_requests_on_the_same_file(monkeypatch, tmp_path):
+@pytest.mark.parametrize("primary_model", [None, "  "], ids=["default", "blank"])
+def test_dual_readings_use_independent_qwen_requests_on_the_same_file(
+    monkeypatch, tmp_path, default_tobacco_models, primary_model
+):
     import json
     from types import SimpleNamespace
 
@@ -109,8 +113,8 @@ def test_dual_readings_use_independent_qwen_requests_on_the_same_file(monkeypatc
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("TOBACCO_LICENSE_QWEN_OCR_TRY_ROTATIONS", "false")
     monkeypatch.setenv("TOBACCO_LICENSE_FILE_RECOGNITION_PROVIDER", "qwen_ocr")
-    monkeypatch.delenv("OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL", raising=False)
-    monkeypatch.delenv("OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_REVIEW_MODEL", raising=False)
+    if primary_model is not None:
+        default_tobacco_models.oa_auto_review_tobacco_license_qwen_ocr_model = primary_model
     calls = _install_stub_openai(monkeypatch, [
         json.dumps({
             "document_type": "tobacco_license",
@@ -139,7 +143,7 @@ def test_dual_readings_use_independent_qwen_requests_on_the_same_file(monkeypatc
         store_identifier="L05020144",
     )
     assert not errors
-    assert [call["model"] for call in calls] == ["qwen3.8-max", "qwen3.5-ocr"]
+    assert [call["model"] for call in calls] == ["qwen4-max", "qwen3.5-ocr"]
     assert calls[0]["messages"] == calls[1]["messages"]
     assert "443037139280" not in str(calls[1]["messages"])
     assert len({result.task_id for result in saved}) == 2

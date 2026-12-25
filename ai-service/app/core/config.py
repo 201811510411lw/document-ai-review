@@ -9,6 +9,7 @@ import yaml
 
 
 RPA_ACCOUNT_NAMES_ENV_KEY = "RPA_VERIFICATION_YINDAO_ACCOUNT_NAMES"
+DEFAULT_OA_TOBACCO_LICENSE_OCR_MODEL = "qwen4-max"
 
 
 CONFIG_KEY_PATHS = {
@@ -394,11 +395,15 @@ class Settings(BaseModel):
     oa_auto_review_callback_token: str = os.environ.get(
         "OA_AUTO_REVIEW_CALLBACK_TOKEN", ""
     )
-    oa_auto_review_tobacco_license_qwen_ocr_model: str = os.environ.get(
-        "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL", "qwen3.8-max"
+    oa_auto_review_tobacco_license_qwen_ocr_model: str = Field(
+        default_factory=lambda: os.environ.get(
+            "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_OCR_MODEL", DEFAULT_OA_TOBACCO_LICENSE_OCR_MODEL
+        )
     )
-    oa_auto_review_tobacco_license_qwen_review_model: str = os.environ.get(
-        "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_REVIEW_MODEL", "qwen3.5-ocr"
+    oa_auto_review_tobacco_license_qwen_review_model: str = Field(
+        default_factory=lambda: os.environ.get(
+            "OA_AUTO_REVIEW_TOBACCO_LICENSE_QWEN_REVIEW_MODEL", "qwen3.5-ocr"
+        )
     )
     wecom_corp_id: str = os.environ.get("WECOM_CORP_ID", "")
     wecom_agent_id: str = os.environ.get("WECOM_AGENT_ID", "")

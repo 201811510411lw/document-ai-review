@@ -24,10 +24,10 @@ def test_tobacco_license_adapter_model_override_is_scoped_to_builder(monkeypatch
     monkeypatch.setenv("TOBACCO_LICENSE_QWEN_OCR_MODEL", "qwen3.5-ocr")
 
     default_adapter = build_tobacco_license_file_adapter()
-    oa_adapter = build_tobacco_license_file_adapter(model="qwen3.8-max")
+    oa_adapter = build_tobacco_license_file_adapter(model="qwen4-max")
 
     assert default_adapter.model == "qwen3.5-ocr"
-    assert oa_adapter.model == "qwen3.8-max"
+    assert oa_adapter.model == "qwen4-max"
 
 
 def test_business_license_vision_adapter_defaults_to_aliyun(monkeypatch):

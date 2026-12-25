@@ -141,7 +141,7 @@ OA callback 会把截图地址、Data URL 或裸 Base64 统一转换为裸 Base6
 逐项提供 `field`、`field_label`、`expected`、`actual`、`difference`、`rule_code`、
 `rule_name` 和 `message`，放行与驳回回调都会携带该列表。
 
-先用 `qwen3.8-max` 抽取烟草证，再用 `qwen3.5-ocr` 独立读取许可证号。两次识别同号时只验真一次，
+先用 `qwen4-max` 抽取烟草证，再用 `qwen3.5-ocr` 独立读取许可证号。两次识别同号时只验真一次，
 官网明确成功且无冲突才继续。异号时分别验真，只有一个候选成功且官网返回号与之相符、另一个明确为
 `FAILED`、`SUSPECTED` 或 `NOT_FOUND` 时，采用成功号码及其原文证据继续审核。
 无成功、双成功、超时、技术异常或无法确认结果均转人工，停止营业执照识别和一致性核对。
