@@ -2578,6 +2578,50 @@ def test_l05020144_dual_license_number_review(
         assert "reject_reasons" not in callback and report["consistency_skipped"]
 
 
+@pytest.mark.parametrize(
+    "main,reviewer,expected",
+    [
+        ("5101001111170", "510100111170", "510100111170"),
+        ("510100111170", "51010011117", "510100111170"),
+        ("5101001111170", "5101001111170", None),
+        ("51010011117A", "５１０１００１１１１７０", None),
+    ],
+)
+def test_oa_only_verifies_twelve_digit_candidates(monkeypatch, tmp_path, main, reviewer, expected):
+    sources = [_source("business_license", 1001), _source("tobacco_license", 1002)]
+    repository = NewResultRepository()
+    calls = []
+    monkeypatch.setattr(
+        "app.services.oa_tobacco_auto_review.fetch_tobacco_license_source_files_by_request",
+        lambda *args, **kwargs: sources,
+    )
+    monkeypatch.setattr(
+        "app.services.oa_tobacco_auto_review.execute_tobacco_rpa_verification",
+        lambda **kwargs: calls.append(kwargs["certificate_no"]) or {"status": "AUTHENTIC"},
+    )
+    response = create_oa_auto_review(
+        OaAutoReviewRequest(requestid=584412, store_code="00001", franchisee_name="示例商行", workflow_id=614),
+        _oa_client={"client": "oa"}, sql_client=object(), repository=repository,
+        file_store=StoredDocumentsFileStore([_stored(tmp_path, source) for source in sources]),
+        document_review_service=DualModelReviewService(main_license_no=main, review_license_no=reviewer),
+    )
+    skill = repository.saved[-1].skill_result
+    audit = skill["license_no_review"]
+    assert calls == ([expected] if expected else [])
+    assert (audit["main"]["license_no"], audit["reviewer"]["license_no"]) == (main, reviewer)
+    assert audit["selected_license_no"] == expected
+    if expected:
+        assert audit["decision"] == "single_candidate"
+        assert response["data"]["decision"] == "pass"
+        fields = skill["comparison"]["tobacco_license"]
+        assert fields["license_no"] == expected
+        assert fields["license_no_evidence"] == f"许可证号：{expected}"
+    else:
+        assert response["data"]["decision"] == "manual_review"
+        assert skill["consistency_skipped"] and not audit["rpa_attempts"]
+        assert "12 位" in audit["manual_review_reason"]
+
+
 @pytest.mark.parametrize("problem", ["missing_number", "conflicting_candidates", "reviewer_timeout", "missing_review_number"])
 def test_precheck_does_not_guess_license_number(monkeypatch, tmp_path, problem):
     source_files = [_source("business_license", 1001), _source("tobacco_license", 1002)]
@@ -2618,7 +2662,8 @@ def test_precheck_does_not_guess_license_number(monkeypatch, tmp_path, problem):
     assert repository.saved[-1].skill_result["license_no_review"]["decision"] == "manual_review"
 
 
-def test_console_precheck_verifies_confirmed_license_number(monkeypatch, tmp_path):
+@pytest.mark.parametrize("confirmed,expected", [("510100000002", ["510100000002"]), ("CORRECTED-001", [])])
+def test_console_precheck_verifies_confirmed_license_number(monkeypatch, tmp_path, confirmed, expected):
     from app.api import tobacco_license_consistency as api
 
     source_files = [_source("business_license", 1001), _source("tobacco_license", 1002)]
@@ -2630,18 +2675,20 @@ def test_console_precheck_verifies_confirmed_license_number(monkeypatch, tmp_pat
     response = api.create_consistency_review(
         api.CreateConsistencyReviewRequest(
             store_identifier="00001", franchisee_name="示例商行",
-            tobacco_license_fields={"license_no": "CORRECTED-001"},
+            tobacco_license_fields={"license_no": confirmed},
         ),
         _current_user={"username": "reviewer"}, sql_client=object(),
         file_store=StoredDocumentsFileStore(documents), repository=repository,
         document_review_service=ChildReviewService(),
     )
-    assert numbers == ["CORRECTED-001"]
+    assert numbers == expected
     audit = response["report"]["license_no_review"]
     assert audit["main"]["license_no"] == "510100000001"
-    assert audit["confirmed_license_no"] == "CORRECTED-001"
-    assert response["report"]["tobacco_license_no"] == "CORRECTED-001"
-    assert repository.saved[-1].skill_result["tobacco_license_fields"]["license_no"] == "CORRECTED-001"
+    assert audit["confirmed_license_no"] == confirmed
+    assert response["report"]["tobacco_license_no"] == confirmed
+    assert repository.saved[-1].skill_result["tobacco_license_fields"]["license_no"] == confirmed
+    if not expected:
+        assert audit["decision"] == "manual_review" and "12 位" in audit["manual_review_reason"]
 
 
 @pytest.mark.parametrize(

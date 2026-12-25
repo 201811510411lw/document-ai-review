@@ -1,10 +1,12 @@
 """烟草证许可证号复核。模型提供证据，选用号码由官网验真结果决定。"""
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from app.models import RiskLevel, RuleResult
+from app.models.rpa import TOBACCO_LICENSE_NO_PATTERN
 
 
 class LicenseReading(BaseModel):
@@ -65,23 +67,30 @@ class LicenseNumberReview(BaseModel):
 
     def candidates(self) -> list[str]:
         # 控制台明确确认时只核验人工号码，保留两份原始读数。
+        numbers: list[str | None]
         if self.confirmed_license_no:
-            return [self.confirmed_license_no]
-        primary, secondary = self.main.license_no, self.reviewer.license_no
-        if self.candidates_same is None or not primary or not secondary:
+            numbers = [self.confirmed_license_no]
+        elif self.candidates_same is None:
             return []
-        return [primary] if self.candidates_same else [primary, secondary]
+        else:
+            numbers = [self.main.license_no]
+            if not self.candidates_same:
+                numbers.append(self.reviewer.license_no)
+        return [number for number in numbers if number and re.fullmatch(TOBACCO_LICENSE_NO_PATTERN, number)]
 
     def decide(self, *, disabled: bool = False) -> None:
         attempts = self.rpa_attempts
         successes = [item for item in attempts if item.status == "AUTHENTIC"]
-        if disabled and (self.candidates_same or self.confirmed_license_no):
+        candidates = self.candidates()
+        if disabled and candidates and (self.candidates_same or self.confirmed_license_no):
             self.decision = "disabled"
             return
-        if not attempts:
+        if not candidates and (self.confirmed_license_no or self.candidates_same is not None):
+            reason = "烟草证许可证号应为 12 位数字，请核对证照原件"
+        elif not attempts:
             reason = self.disagreement_reason or "未取得可核验的许可证号"
         elif (
-            [item.candidate_license_no for item in attempts] != self.candidates()
+            [item.candidate_license_no for item in attempts] != candidates
             or any(item.uncertain for item in attempts)
             or (len(attempts) > 1 and any(not item.verified_license_no for item in successes))
         ):

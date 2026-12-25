@@ -8,6 +8,9 @@ from typing import Any
 from pydantic import BaseModel, Field, field_serializer
 
 
+TOBACCO_LICENSE_NO_PATTERN = r"^[0-9]{12}$"
+
+
 class RpaVerificationStatus(StrEnum):
     PENDING = "PENDING"          # 待验真
     IN_PROGRESS = "IN_PROGRESS"  # 验真中

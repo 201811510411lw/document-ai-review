@@ -310,11 +310,13 @@ GET /api/v1/tobacco-license/rpa-verify/{task_id}
 ```json
 {
   "task_id": "review-task-id",
-  "certificate_no": "license-number",
+  "certificate_no": "510100000001",
   "store_name": "门店名称",
   "requestid": "oa-request-id"
 }
 ```
+
+`certificate_no` 必须是由 12 位数字（0–9）组成的字符串。格式错误时返回 HTTP 422，不启动影刀任务。
 
 该接口同步启动影刀任务并轮询终态，然后把验真结果写入对应 Review Result 的文档专属
 结果（兼容字段名 `skill_result`）。
@@ -341,6 +343,8 @@ OA 和控制台审核详情 `GET /api/tobacco/reports/{task_id}` 的 `report.lic
 - `candidates_same`、`disagreement_reason` 和可选的控制台确认值 `confirmed_license_no`。
 - `rpa_attempts[]` 中的送验号 `candidate_license_no`、影刀任务 UUID `task_id`、`status`、官网返回号 `verified_license_no`、`evidence`、截图及脱敏派发记录。未取得任务 UUID 或官网返回号时相应值为空。
 - `decision` 区分处理中、单候选采用、双候选择一、转人工和未启用验真，`selected_license_no` 或 `manual_review_reason` 记录结论。模型明细不写入 OA 回调。
+
+两模型均读到号码时，格式不合格的读数保留在模型明细中，不进入 `rpa_attempts`。仅一个号码合格时按单候选处理。影刀输出字段 `licenseNumber` 映射到 `verified_license_no`，空值按未提供号码处理，不从输入参数取值。
 
 影刀任务 `finish` 且没有显式 `verify_status` 时，若 `parameter=false`，
 `result` 或 `exception` 输出项明确返回“未找到符合条件结果！”，两项非空时含义一致且

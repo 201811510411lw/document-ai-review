@@ -43,6 +43,19 @@ def test_rpa_verify_rejects_request_when_capability_is_disabled(monkeypatch):
     }
 
 
+def test_rpa_verify_rejects_invalid_number_before_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "rpa_verification_tobacco_enabled", False)
+    client = TestClient(app)
+    response = client.post(
+        "/api/v1/tobacco-license/rpa-verify",
+        headers=business_license_auth_headers(client),
+        json={"task_id": "tc-invalid", "certificate_no": "5101001111170"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "certificate_no"]
+
+
 def test_stored_rpa_error_message_normalizes_legacy_false_without_response_id():
     rpa_info = {
         "status": "ERROR",

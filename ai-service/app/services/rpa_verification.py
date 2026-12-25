@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ import httpx
 
 from app.core.config import settings
 from app.models.rpa import (
+    TOBACCO_LICENSE_NO_PATTERN,
     DispatchAttempt,
     RpaVerificationResult,
     RpaVerificationStatus,
@@ -126,14 +128,15 @@ class YindaoRpaClient:
     ) -> RpaVerificationResult:
         """解析影刀回调结果 → 转为内部结果。"""
         yindao_status = YindaoJobStatus(payload.status) if payload.status else None
-        mapped = self._map_yindao_status(yindao_status, payload)
+        raw = payload.model_dump(mode="json")
+        mapped = self._map_yindao_status(yindao_status, payload, raw)
         return RpaVerificationResult(
             task_id="",
             certificate_no=certificate_no,
             status=mapped,
             job_uuid=payload.jobUuid or None,
             verified_at=_parse_iso_or_now(payload.endTime),
-            raw_response=payload.model_dump(mode="json"),
+            raw_response=raw,
             screenshot_url=payload.screenshot_url,
             error_message=self._result_error_message(payload, mapped),
             attempts=1,
@@ -279,7 +282,7 @@ class YindaoRpaClient:
             robotParams=robot_params if isinstance(robot_params, dict) else None,
         )
 
-        mapped = self._map_yindao_status(yindao_status, callback)
+        mapped = self._map_yindao_status(yindao_status, callback, raw)
         return RpaVerificationResult(
             task_id="",
             certificate_no=certificate_no,
@@ -296,6 +299,7 @@ class YindaoRpaClient:
     def _map_yindao_status(
         yindao_status: YindaoJobStatus | None,
         callback: YindaoCallbackPayload,
+        raw: dict[str, Any],
     ) -> RpaVerificationStatus:
         """影刀 job status → 我方验真状态。"""
         if yindao_status is None:
@@ -323,6 +327,12 @@ class YindaoRpaClient:
                 return RpaVerificationStatus.AUTHENTIC
             if callback.parameter_result is False:
                 if callback.has_official_no_match:
+                    # 查无记录与非空 licenseNumber 矛盾，兼顾结构化结果和输出参数。
+                    if any(
+                        name == _YINDAO_LICENSE_NUMBER_KEY and value is not None and str(value).strip()
+                        for name, value in _output_items(raw)
+                    ):
+                        return RpaVerificationStatus.ERROR
                     return RpaVerificationStatus.NOT_FOUND
                 return (
                     RpaVerificationStatus.FAILED
@@ -382,6 +392,13 @@ class RpaVerificationService:
         persist: Callable[[RpaVerificationResult], None] | None = None,
     ) -> RpaVerificationResult:
         """执行验真并返回带 task_id 的结果。"""
+        if not re.fullmatch(TOBACCO_LICENSE_NO_PATTERN, certificate_no):
+            return RpaVerificationResult(
+                task_id=task_id,
+                certificate_no=certificate_no,
+                status=RpaVerificationStatus.ERROR,
+                error_message="烟草证许可证号应为 12 位数字，未发起官网验真",
+            )
         return self._client.verify(
             task_id=task_id,
             certificate_no=certificate_no,
@@ -422,11 +439,13 @@ class RpaVerificationService:
         return d
 
 
+_YINDAO_LICENSE_NUMBER_KEY = "licenseNumber".lower()
 _OFFICIAL_LICENSE_KEYS = {
     "verified_license_no",
     "official_license_no",
     "official_certificate_no",
     "license_no",
+    _YINDAO_LICENSE_NUMBER_KEY,
     "许可证号",
 }
 
@@ -495,6 +514,9 @@ def _official_license_output(
     for name, value in _output_items(raw):
         text = str(value).strip() if value is not None else ""
         if name in _OFFICIAL_LICENSE_KEYS:
+            # 影刀可保留空的 licenseNumber 输出槽，按未返回号码处理。
+            if name == _YINDAO_LICENSE_NUMBER_KEY and not text:
+                continue
             if type(value) in (str, int) and text:
                 candidates.add(text)
             else:

@@ -11,7 +11,12 @@ from pydantic import BaseModel, Field
 from app.api.auth import require_web_console_user
 from app.core.config import settings
 from app.models import ReviewStatus
-from app.models.rpa import YindaoCallbackPayload, YindaoJobStatus, normalize_screenshot_value
+from app.models.rpa import (
+    TOBACCO_LICENSE_NO_PATTERN,
+    YindaoCallbackPayload,
+    YindaoJobStatus,
+    normalize_screenshot_value,
+)
 from app.repositories import build_review_result_repository_from_env
 from app.repositories.rpa_dispatch import DispatchConflict
 from app.services.rpa_verification import (
@@ -27,7 +32,7 @@ router = APIRouter(
 
 class RpaVerifyRequest(BaseModel):
     task_id: str = Field(min_length=1, max_length=128)
-    certificate_no: str = Field(min_length=1, max_length=64)
+    certificate_no: str = Field(pattern=TOBACCO_LICENSE_NO_PATTERN)
     store_name: str = Field(default="", max_length=256)
     requestid: str = Field(default="", max_length=64)
 

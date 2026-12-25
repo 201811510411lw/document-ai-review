@@ -33,6 +33,16 @@ def _response(payload: dict) -> httpx.Response:
     )
 
 
+def test_verification_service_blocks_invalid_number_before_dispatch(monkeypatch):
+    client = _client()
+    monkeypatch.setattr(client, "verify", lambda **kwargs: pytest.fail("异常号码不应派发给影刀"))
+    result = RpaVerificationService(client).verify(
+        task_id="invalid-number", certificate_no="5101001111170", store_name="测试门店",
+    )
+    assert result.status == RpaVerificationStatus.ERROR
+    assert result.attempts == 0 and "12 位" in result.error_message
+
+
 def test_start_job_reads_job_uuid_from_response_data(monkeypatch):
     monkeypatch.setattr(
         "app.services.rpa_verification.httpx.post",
@@ -243,6 +253,7 @@ def _mapped_skill_result(result_outputs, robot_outputs=(), robot_inputs=(), *, s
     [
         ([("verified_license_no", "510100000001")], []),
         ([], [("official_license_no", "510100000001")]),
+        ([], [("licenseNumber", "510100000001")]),
         ([("official_certificate_no", " 510100000001 ")], [("license_no", "510100000001")]),
         ([("result", {"许可证号": "510100000001"})], []),
         ([], [("result", '{"license_no":"510100000001"}')]),
@@ -259,14 +270,16 @@ def test_skill_result_exposes_only_official_license_number(result_outputs, robot
     assert payload["evidence"] == "官网返回许可证号"
 
 
-def test_skill_result_leaves_verified_license_number_empty_for_input_echoes():
+@pytest.mark.parametrize("number_outputs", [[], [("licenseNumber", "")], [("licenseNumber", None)]])
+def test_skill_result_leaves_verified_license_number_empty_for_input_echoes(number_outputs):
     payload = _mapped_skill_result(
         [
             ("parameter", True),
             ("certificate_no", "652328100481"),
             ("result", {"certificate_no": "652328100481", "inputs": {"license_no": "652328100481"}}),
         ],
-        robot_inputs=[("official_license_no", "652328100481")],
+        robot_outputs=number_outputs,
+        robot_inputs=[("official_license_no", "652328100481"), ("licenseNumber", "652328100481")],
     )
 
     assert payload["status"] == "AUTHENTIC"
@@ -280,6 +293,7 @@ def test_skill_result_leaves_verified_license_number_empty_for_input_echoes():
     [
         ([("license_no", "510100000001"), ("license_no", "510100000002")], [], {}),
         ([("license_no", "510100000001")], [("official_license_no", "510100000002")], {}),
+        ([("license_no", "510100000001")], [("licenseNumber", "510100000002")], {}),
         ([("license_no", "510100000001")], [("parameter", False)], {}),
         ([("license_no", "510100000001")], [("verify_status", "ERROR")], {}),
         ([("license_no", "510100000001")], [("exception", "网络异常 detail")], {}),
@@ -298,17 +312,37 @@ def test_skill_result_marks_contradictory_official_outputs(result_outputs, robot
     assert payload["status"] == "AUTHENTIC"
     assert payload["verification_conflict"] is True
     assert payload["evidence"].startswith("官网验真输出存在冲突或无法确认")
-    if ("license_no", "510100000002") in result_outputs or ("official_license_no", "510100000002") in robot_outputs:
+    if any(value == "510100000002" for _, value in [*result_outputs, *robot_outputs]):
         assert payload["verified_license_no"] is None
         assert "510100000001、510100000002" in payload["evidence"]
     elif ("license_no", "510100000001") in result_outputs:
         assert payload["verified_license_no"] == "510100000001"
 
 
-def test_skill_result_preserves_unambiguous_official_no_match():
+def test_structured_license_number_conflicts_with_no_match_message():
+    result = _client()._map_result(
+        certificate_no="510100000001",
+        job_uuid="job-123",
+        raw={
+            "status": "finish",
+            "result": {"licenseNumber": "510100000002"},
+            "robotParams": {"outputs": [
+                {"name": "parameter", "value": "false"},
+                {"name": "exception", "value": "未找到符合条件结果！"},
+            ]},
+        },
+    )
+    assert result.status == RpaVerificationStatus.ERROR
+    payload = RpaVerificationService.to_skill_result_dict(result)
+    assert payload["verified_license_no"] == "510100000002"
+    assert payload["verification_conflict"] is True
+
+
+@pytest.mark.parametrize("number_outputs", [[], [("licenseNumber", "")]])
+def test_skill_result_preserves_unambiguous_official_no_match(number_outputs):
     payload = _mapped_skill_result(
         [("parameter", False), ("result", "未找到符合条件结果！")],
-        [("exception", "未找到符合条件结果！")],
+        [("exception", "未找到符合条件结果！"), *number_outputs],
     )
 
     assert payload["status"] == "NOT_FOUND"
@@ -317,18 +351,19 @@ def test_skill_result_preserves_unambiguous_official_no_match():
 
 
 @pytest.mark.parametrize(
-    "status,extra_outputs",
+    "status,extra_outputs,returned_number",
     [
-        ("NOT_FOUND", [("exception", "网络异常")]),
-        ("FAILED", [("parameter", True)]),
-        ("SUSPECTED", [("parameter", True)]),
+        ("NOT_FOUND", [("exception", "网络异常")], None),
+        ("NOT_FOUND", [("licenseNumber", "510100000001")], "510100000001"),
+        ("FAILED", [("parameter", True)], None),
+        ("SUSPECTED", [("parameter", True)], None),
     ],
 )
-def test_skill_result_flags_inconsistent_non_authentic_status(status, extra_outputs):
+def test_skill_result_flags_inconsistent_non_authentic_status(status, extra_outputs, returned_number):
     payload = _mapped_skill_result([("verify_status", status), *extra_outputs])
 
     assert payload["status"] == status
-    assert payload["verified_license_no"] is None
+    assert payload["verified_license_no"] == returned_number
     assert payload["verification_conflict"] is True
 
 
@@ -440,6 +475,8 @@ def test_parse_callback_reads_screenshot_from_robot_params_outputs():
     [
         ("finish", {"result": " 未找到符合条件结果! "}, RpaVerificationStatus.NOT_FOUND),
         ("finish", {"exception": "未找到符合条件结果！"}, RpaVerificationStatus.NOT_FOUND),
+        ("finish", {"result": "未找到符合条件结果！", "licenseNumber": ""}, RpaVerificationStatus.NOT_FOUND),
+        ("finish", {"result": "未找到符合条件结果！", "licenseNumber": "510100000001"}, RpaVerificationStatus.ERROR),
         ("error", {"result": "未找到符合条件结果！"}, RpaVerificationStatus.ERROR),
         ("finish", {"exception": "页面异常：未找到符合条件结果！"}, RpaVerificationStatus.ERROR),
         ("finish", {"result": "未找到符合条件结果！", "exception": "验证码错误"}, RpaVerificationStatus.ERROR),
